@@ -1,0 +1,84 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+enum RaffleStatus {
+  OPEN
+  DRAWN
+}
+
+enum EntryStatus {
+  PENDING
+  PAID
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+}
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         UserRole @default(USER)
+  createdAt    DateTime @default(now())
+  entries      Entry[]
+}
+
+model Raffle {
+  id             String       @id @default(cuid())
+  title          String
+  description    String
+  prize          String
+  imageUrl       String?
+  priceCents     Int          @default(0)
+  entryLimit     Int
+  status         RaffleStatus @default(OPEN)
+  winnerNumber   Int?
+  winnerUserId   String?
+  createdAt      DateTime     @default(now())
+  drawnAt        DateTime?
+  entries        Entry[]
+}
+
+model Entry {
+  id        String      @id @default(cuid())
+  raffleId  String
+  userId    String
+  number    Int
+  status    EntryStatus @default(PENDING)
+  createdAt DateTime    @default(now())
+  raffle    Raffle      @relation(fields: [raffleId], references: [id], onDelete: Cascade)
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  payment   Payment?
+
+  @@unique([raffleId, number])
+  @@index([userId, status])
+  @@index([raffleId, status])
+}
+
+model Payment {
+  id              String        @id @default(cuid())
+  entryId         String        @unique
+  amountCents     Int
+  status          PaymentStatus @default(PENDING)
+  providerId      String?
+  pixPayload      String?
+  qrCodeDataUrl   String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  entry           Entry         @relation(fields: [entryId], references: [id], onDelete: Cascade)
+}
