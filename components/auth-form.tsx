@@ -22,7 +22,7 @@ export function AuthForm({ mode, adminOnly = false }: { mode: "login" | "registe
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Não foi possível continuar.");
       if (adminOnly && result.user.role !== "ADMIN") throw new Error("Esta conta não tem acesso de administrador.");
-      router.push(result.user.role === "ADMIN" ? "/admin" : "/dashboard");
+      router.push(result.user.role === "ADMIN" ? "/admin" : mode === "register" || !result.user.profileCompleted ? "/perfil?onboarding=1" : "/dashboard");
       router.refresh();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Erro inesperado.");

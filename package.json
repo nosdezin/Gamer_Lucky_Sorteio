@@ -10,7 +10,10 @@
     "test": "jest --runInBand",
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
-    "db:studio": "prisma studio"
+    "db:studio": "prisma studio",
+    "db:supabase:generate": "prisma generate --schema prisma/schema.supabase.prisma",
+    "db:supabase:push": "prisma db push --schema prisma/schema.supabase.prisma",
+    "db:supabase:migrate": "prisma migrate deploy --schema prisma/schema.supabase.prisma"
   },
   "dependencies": {
     "@prisma/client": "^6.16.2",

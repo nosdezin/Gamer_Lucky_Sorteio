@@ -29,17 +29,19 @@ enum PaymentStatus {
 }
 
 model User {
-  id            String      @id @default(cuid())
-  name          String
-  email         String      @unique
-  passwordHash  String
-  role          UserRole    @default(USER)
-  phone         String?
-  avatarUrl     String?
-  avatarImageId String?     @unique
-  createdAt     DateTime    @default(now())
-  entries       Entry[]
-  avatarImage   ImageAsset? @relation("UserAvatar", fields: [avatarImageId], references: [id], onDelete: SetNull)
+  id               String      @id @default(cuid())
+  name             String
+  email            String      @unique
+  passwordHash     String
+  role             UserRole    @default(USER)
+  instagramHandle  String?
+  xHandle          String?
+  profileCompleted Boolean     @default(false)
+  avatarUrl        String?
+  avatarImageId    String?     @unique
+  createdAt        DateTime    @default(now())
+  entries          Entry[]
+  avatarImage      ImageAsset? @relation("UserAvatar", fields: [avatarImageId], references: [id], onDelete: SetNull)
 }
 
 model Raffle {
@@ -63,8 +65,9 @@ model Raffle {
 
 model ImageAsset {
   id          String   @id @default(cuid())
+  storagePath String   @default("")
   mimeType    String
-  data        Bytes
+  data        Bytes?
   createdAt   DateTime @default(now())
   avatarOwner User?    @relation("UserAvatar")
   raffleOwner Raffle?  @relation("RaffleImage")

@@ -11,7 +11,7 @@ export async function POST(request: NextRequest) {
   if (!parsed.success) return NextResponse.json({ error: "Confira nome, e-mail e senha (12 a 128 caracteres)." }, { status: 400 });
   const { name, email, password } = parsed.data;
   try {
-    const user = await db.user.create({ data: { name, email, passwordHash: await hashPassword(password) }, select: { id: true, role: true } });
+    const user = await db.user.create({ data: { name, email, passwordHash: await hashPassword(password), profileCompleted: false }, select: { id: true, role: true } });
     await createSession(user);
     return NextResponse.json({ user }, { status: 201 });
   } catch (error) {

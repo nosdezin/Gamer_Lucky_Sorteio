@@ -6,8 +6,10 @@ import { useRouter } from "next/navigation";
 
 export function ProfileForm({
   profile,
+  onboarding = false,
 }: {
-  profile: { name: string; email: string; phone: string | null; avatarUrl: string | null; avatarImageId: string | null };
+  profile: { name: string; email: string; instagramHandle: string | null; xHandle: string | null; avatarUrl: string | null; avatarImageId: string | null };
+  onboarding?: boolean;
 }) {
   const router = useRouter();
   const [error, setError] = useState("");
@@ -15,6 +17,7 @@ export function ProfileForm({
   const [busy, setBusy] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [removeAvatar, setRemoveAvatar] = useState(false);
+  const showOnboarding = onboarding;
   const previewRef = useRef<string | null>(null);
   const avatarInputRef = useRef<HTMLInputElement>(null);
 
@@ -51,6 +54,7 @@ export function ProfileForm({
       setPreviewUrl(null);
       setRemoveAvatar(false);
       setSaved(true);
+      if (onboarding) router.push("/dashboard");
       router.refresh();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Não foi possível salvar o perfil.");
@@ -62,6 +66,17 @@ export function ProfileForm({
   const currentImage = profile.avatarImageId ? `/api/images/${profile.avatarImageId}` : profile.avatarUrl;
 
   return (
+    <>
+    {showOnboarding && (
+      <div className="onboarding-overlay" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
+        <div className="onboarding-modal">
+          <span className="onboarding-icon">✦</span>
+          <p className="eyebrow">ÚLTIMO PASSO</p>
+          <h2 id="onboarding-title">Complete seu perfil</h2>
+          <p>Para participar de sorteios, preencha pelo menos seu Instagram ou sua conta do X.</p>
+        </div>
+      </div>
+    )}
     <form className="form-stack profile-form" onSubmit={save}>
       <div className="profile-upload-row">
         {previewUrl || (!removeAvatar && currentImage) ? (
@@ -83,11 +98,13 @@ export function ProfileForm({
       </div>
       <label>Nome completo<input name="name" autoComplete="name" defaultValue={profile.name} required minLength={2} maxLength={80} /></label>
       <label>E-mail<input value={profile.email} readOnly disabled /></label>
-      <label>Telefone / WhatsApp<input name="phone" type="tel" autoComplete="tel" defaultValue={profile.phone ?? ""} maxLength={24} placeholder="+55 (11) 99999-9999" /></label>
-      <small>PNG, JPG ou WebP, até 2 MB. O avatar é privado e só aparece para você.</small>
+      <label>Instagram<input name="instagramHandle" autoComplete="off" defaultValue={profile.instagramHandle ?? ""} maxLength={31} placeholder="@seuusuario" /></label>
+      <label>Conta do X (Twitter)<input name="xHandle" autoComplete="off" defaultValue={profile.xHandle ?? ""} maxLength={16} placeholder="@seuusuario" /></label>
+      <small>Preencha pelo menos um dos dois. PNG, JPG ou WebP no avatar, até 2 MB.</small>
       {error && <p className="form-error" role="alert">{error}</p>}
       {saved && <p className="profile-saved" role="status">Perfil atualizado.</p>}
       <button className="button button-primary button-wide" disabled={busy}>{busy ? "Salvando..." : "Salvar perfil"}</button>
     </form>
+    </>
   );
 }

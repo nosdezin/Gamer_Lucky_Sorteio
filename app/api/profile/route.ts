@@ -4,6 +4,7 @@ import { errorResponse } from "@/lib/http";
 import { db } from "@/lib/db";
 import { profileSchema } from "@/lib/validation";
 import { isUploadTooLarge, MAX_AVATAR_BYTES, validateImageFile } from "@/lib/image-upload";
+import { deleteStoredImage, storeLocalImageData, uploadStoredImage } from "@/lib/image-storage";
 
 export async function PUT(request: NextRequest) {
   try {
@@ -21,9 +22,10 @@ export async function PUT(request: NextRequest) {
 
     const parsed = profileSchema.safeParse({
       name: form.get("name"),
-      phone: form.get("phone"),
+      instagramHandle: form.get("instagramHandle"),
+      xHandle: form.get("xHandle"),
     });
-    if (!parsed.success) return NextResponse.json({ error: "Confira nome e telefone." }, { status: 400 });
+    if (!parsed.success) return NextResponse.json({ error: "Preencha seu nome e pelo menos Instagram ou X." }, { status: 400 });
 
     const removeAvatar = form.get("removeAvatar") === "true";
     let image;
@@ -36,28 +38,56 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: "Escolha uma nova foto ou remova a atual, não as duas." }, { status: 400 });
     }
 
-    const profile = await db.$transaction(async (transaction) => {
-      const current = await transaction.user.findUniqueOrThrow({
-        where: { id: user.id },
-        select: { avatarImageId: true },
+    const newStoragePath = image ? await uploadStoredImage(image, "avatar") : null;
+    let oldStoragePath: string | null = null;
+    let profile;
+    try {
+      profile = await db.$transaction(async (transaction) => {
+        const current = await transaction.user.findUniqueOrThrow({
+          where: { id: user.id },
+          select: { avatarImage: { select: { id: true, storagePath: true } } },
+        });
+        const oldImage = current.avatarImage;
+        oldStoragePath = oldImage?.storagePath ?? null;
+        const newImage = image && newStoragePath
+          ? await transaction.imageAsset.create({
+              data: { storagePath: newStoragePath, mimeType: image.mimeType },
+              select: { id: true },
+            })
+          : null;
+        if (image && newImage) await storeLocalImageData(transaction, newImage.id, image.data);
+        const updated = await transaction.user.update({
+          where: { id: user.id },
+          data: {
+            ...parsed.data,
+            profileCompleted: true,
+            ...(image || removeAvatar ? { avatarImageId: newImage?.id ?? null, avatarUrl: null } : {}),
+          },
+          select: { name: true, email: true, instagramHandle: true, xHandle: true, profileCompleted: true, avatarUrl: true, avatarImageId: true },
+        });
+        if (oldImage && (image || removeAvatar)) {
+          await transaction.imageAsset.delete({ where: { id: oldImage.id } });
+        }
+        return updated;
       });
-      const oldImageId = current.avatarImageId;
-      const newImage = image
-        ? await transaction.imageAsset.create({ data: image, select: { id: true } })
-        : null;
-      const updated = await transaction.user.update({
-        where: { id: user.id },
-        data: {
-          ...parsed.data,
-          ...(image || removeAvatar ? { avatarImageId: newImage?.id ?? null, avatarUrl: null } : {}),
-        },
-        select: { name: true, email: true, phone: true, avatarUrl: true, avatarImageId: true },
-      });
-      if (oldImageId && (image || removeAvatar)) {
-        await transaction.imageAsset.delete({ where: { id: oldImageId } });
+    } catch (error) {
+      if (newStoragePath) {
+        try {
+          await deleteStoredImage(newStoragePath, "avatar");
+        } catch (cleanupError) {
+          console.error("Falha ao remover upload de avatar órfão após erro de banco de dados.", cleanupError);
+        }
       }
-      return updated;
-    });
+      throw error;
+    }
+
+    if (oldStoragePath && (image || removeAvatar)) {
+      try {
+        await deleteStoredImage(oldStoragePath, "avatar");
+      } catch (error) {
+        console.error("Falha ao remover avatar substituído do Supabase Storage.", error);
+      }
+    }
     return NextResponse.json({ user: profile });
   } catch (error) {
     return errorResponse(error);

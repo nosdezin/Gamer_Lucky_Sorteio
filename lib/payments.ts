@@ -3,57 +3,64 @@ import QRCode from "qrcode";
 
 export type PixCharge = { providerId: string; pixPayload: string; qrCodeDataUrl: string };
 
-export function isSyncPayConfigured() {
-  return Boolean(process.env.SYNCPAY_CREATE_PAYMENT_URL && process.env.SYNCPAY_API_TOKEN);
+export function isAbacatePayConfigured() {
+  return Boolean(
+    process.env.ABACATEPAY_API_TOKEN &&
+    process.env.ABACATEPAY_WEBHOOK_SECRET &&
+    process.env.ABACATEPAY_WEBHOOK_PUBLIC_KEY,
+  );
 }
 
-export async function createSyncPayCharge(input: {
+export async function createAbacatePayCharge(input: {
   paymentId: string;
   amountCents: number;
   description: string;
 }): Promise<PixCharge> {
-  const url = process.env.SYNCPAY_CREATE_PAYMENT_URL;
-  const token = process.env.SYNCPAY_API_TOKEN;
-  if (!url || !token) throw new Error("PAGAMENTO_INDISPONIVEL");
-
-  let endpoint: URL;
-  try {
-    endpoint = new URL(url);
-  } catch {
-    throw new Error("Configuração inválida: SYNCPAY_CREATE_PAYMENT_URL.");
+  const token = process.env.ABACATEPAY_API_TOKEN;
+  if (!token || !process.env.ABACATEPAY_WEBHOOK_SECRET || !process.env.ABACATEPAY_WEBHOOK_PUBLIC_KEY) {
+    throw new Error("PAGAMENTO_INDISPONIVEL");
   }
-  if (endpoint.protocol !== "https:" && process.env.NODE_ENV === "production") {
-    throw new Error("A URL de pagamentos deve usar HTTPS em produção.");
-  }
-
+  const endpoint = "https://api.abacatepay.com/v2/transparents/create";
   const response = await fetch(endpoint, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({
-      amount: input.amountCents / 100,
-      currency: "BRL",
-      reference_id: input.paymentId,
-      description: input.description,
+      method: "PIX",
+      data: {
+        amount: input.amountCents,
+        externalId: input.paymentId,
+        description: input.description.slice(0, 500),
+        expiresIn: 3600,
+        metadata: { paymentId: input.paymentId },
+      },
     }),
     signal: AbortSignal.timeout(12_000),
   });
-  if (!response.ok) throw new Error("Não foi possível gerar a cobrança no Sync Pay.");
+  if (!response.ok) throw new Error("Não foi possível gerar a cobrança no AbacatePay.");
   const data: unknown = await response.json();
   if (!data || typeof data !== "object") throw new Error("Resposta inválida do provedor de pagamento.");
-  const result = data as Record<string, unknown>;
-  if (typeof result.id !== "string" || typeof result.qr_code !== "string" || !result.qr_code.trim()) {
+  const envelope = data as { success?: boolean; data?: Record<string, unknown>; error?: unknown };
+  if (!envelope.success || !envelope.data) throw new Error("Resposta inválida do provedor de pagamento.");
+  const result = envelope.data;
+  if (typeof result.id !== "string" || typeof result.brCode !== "string" || !result.brCode.trim()) {
     throw new Error("Resposta inválida do provedor de pagamento.");
   }
-  const qrCodeDataUrl = await QRCode.toDataURL(result.qr_code);
-  return { providerId: result.id, pixPayload: result.qr_code, qrCodeDataUrl };
+  const qrCodeDataUrl =
+    typeof result.brCodeBase64 === "string" && result.brCodeBase64.startsWith("data:image/")
+      ? result.brCodeBase64
+      : await QRCode.toDataURL(result.brCode);
+  return { providerId: result.id, pixPayload: result.brCode, qrCodeDataUrl };
 }
 
-export function verifySyncPaySignature(rawBody: string, signature: string | null) {
-  const secret = process.env.SYNCPAY_WEBHOOK_SECRET;
-  if (!secret || !signature) return false;
-  const expected = createHmac("sha256", secret).update(rawBody).digest("hex");
-  const supplied = signature.replace(/^sha256=/, "");
-  const expectedBuffer = Buffer.from(expected, "hex");
-  const suppliedBuffer = Buffer.from(supplied, "hex");
-  return expectedBuffer.length === suppliedBuffer.length && timingSafeEqual(expectedBuffer, suppliedBuffer);
+export function verifyAbacatePayWebhook(rawBody: string, secret: string | null, signature: string | null) {
+  const configuredSecret = process.env.ABACATEPAY_WEBHOOK_SECRET;
+  const publicKey = process.env.ABACATEPAY_WEBHOOK_PUBLIC_KEY;
+  if (!configuredSecret || !publicKey || !secret || !signature) return false;
+  const secretBuffer = Buffer.from(configuredSecret);
+  const receivedSecretBuffer = Buffer.from(secret);
+  if (secretBuffer.length !== receivedSecretBuffer.length || !timingSafeEqual(secretBuffer, receivedSecretBuffer)) return false;
+  const expected = createHmac("sha256", publicKey).update(rawBody).digest("base64");
+  const expectedBuffer = Buffer.from(expected);
+  const receivedBuffer = Buffer.from(signature);
+  return expectedBuffer.length === receivedBuffer.length && timingSafeEqual(expectedBuffer, receivedBuffer);
 }

@@ -4,6 +4,7 @@ import { errorResponse } from "@/lib/http";
 import { db } from "@/lib/db";
 import { raffleSchema } from "@/lib/validation";
 import { isUploadTooLarge, MAX_RAFFLE_IMAGE_BYTES, validateImageFile } from "@/lib/image-upload";
+import { deleteStoredImage, storeLocalImageData, uploadStoredImage } from "@/lib/image-storage";
 
 export async function POST(request: NextRequest) {
   try {
@@ -37,17 +38,36 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: error instanceof Error ? error.message : "Arquivo de imagem inválido." }, { status: 400 });
     }
 
-    const raffle = await db.$transaction(async (transaction) => {
-      const imageAsset = image ? await transaction.imageAsset.create({ data: image, select: { id: true } }) : null;
-      return transaction.raffle.create({
-        data: {
-          ...parsed.data,
-          imageUrl: null,
-          imageAssetId: imageAsset?.id ?? null,
-        },
-        select: { id: true },
+    const storagePath = image ? await uploadStoredImage(image, "raffle") : null;
+    let raffle;
+    try {
+      raffle = await db.$transaction(async (transaction) => {
+        const imageAsset = image && storagePath
+          ? await transaction.imageAsset.create({
+              data: { storagePath, mimeType: image.mimeType },
+              select: { id: true },
+            })
+          : null;
+        if (image && imageAsset) await storeLocalImageData(transaction, imageAsset.id, image.data);
+        return transaction.raffle.create({
+          data: {
+            ...parsed.data,
+            imageUrl: null,
+            imageAssetId: imageAsset?.id ?? null,
+          },
+          select: { id: true },
+        });
       });
-    });
+    } catch (error) {
+      if (storagePath) {
+        try {
+          await deleteStoredImage(storagePath, "raffle");
+        } catch (cleanupError) {
+          console.error("Falha ao remover upload de imagem órfão após erro de banco de dados.", cleanupError);
+        }
+      }
+      throw error;
+    }
     return NextResponse.json({ id: raffle.id }, { status: 201 });
   } catch (error) {
     return errorResponse(error);

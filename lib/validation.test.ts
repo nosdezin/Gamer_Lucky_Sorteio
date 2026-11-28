@@ -29,9 +29,10 @@ describe("server-side input validation", () => {
   });
 
   it("validates optional profile details", () => {
-    expect(profileSchema.safeParse({ name: "Rafa Silva", phone: "" }).success).toBe(true);
-    expect(profileSchema.safeParse({ name: "Rafa Silva", phone: "11999999999" }).success).toBe(true);
-    expect(profileSchema.safeParse({ name: "Rafa Silva", phone: "not a phone" }).success).toBe(false);
+    expect(profileSchema.safeParse({ name: "Rafa Silva", instagramHandle: "@rafa_games", xHandle: "" }).success).toBe(true);
+    expect(profileSchema.safeParse({ name: "Rafa Silva", instagramHandle: "", xHandle: "@rafa_x" }).success).toBe(true);
+    expect(profileSchema.safeParse({ name: "Rafa Silva", instagramHandle: "", xHandle: "" }).success).toBe(false);
+    expect(profileSchema.safeParse({ name: "Rafa Silva", instagramHandle: "@bad handle", xHandle: "" }).success).toBe(false);
   });
 
   it("validates uploaded image content, MIME, and size on the server", async () => {

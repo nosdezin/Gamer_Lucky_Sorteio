@@ -245,6 +245,11 @@ h1, h2, h3, p { margin-top: 0; }
 .profile-form input:disabled { opacity: .7; cursor: not-allowed; }
 .profile-form > small { color: var(--muted); font-size: 10px; }
 .profile-saved { margin: 0; color: var(--green); font-size: 12px; }
+.onboarding-overlay { position: fixed; z-index: 50; inset: 0; display: grid; place-items: start center; padding-top: 115px; background: rgba(18, 17, 26, .32); backdrop-filter: blur(3px); }
+.onboarding-modal { width: min(420px, calc(100% - 32px)); padding: 25px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow); text-align: center; }
+.onboarding-modal h2 { margin: 0 0 8px; font-family: Manrope, sans-serif; }
+.onboarding-modal p:last-child { margin: 0; color: var(--muted); font-size: 12px; }
+.onboarding-icon { width: 46px; height: 46px; margin-bottom: 12px; display: inline-grid; place-items: center; border-radius: 50%; color: var(--accent-ink); background: var(--accent); font-size: 20px; }
 .profile-upload-row { display: flex; align-items: center; gap: 16px; }
 .profile-upload-preview { width: 96px; height: 96px; display: grid; flex: 0 0 96px; place-items: center; overflow: hidden; border: 2px solid var(--lavender); border-radius: 50%; object-fit: cover; color: #fff; background: var(--purple); font-size: 30px; font-weight: 800; }
 .profile-upload-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }

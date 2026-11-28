@@ -14,14 +14,24 @@ export const loginSchema = z.object({
   password: z.string().min(1).max(128),
 });
 
-const optionalPhoneSchema = z.string().trim().max(24).refine(
-  (value) => value === "" || /^\+?[0-9\s().-]{7,20}$/.test(value),
-  "Informe um telefone válido.",
-).transform((value) => value || null);
+const instagramSchema = z.string().trim().max(30).transform((value) => value.startsWith("@") ? value.slice(1) : value).refine(
+  (value) => value === "" || /^[A-Za-z0-9._]{1,30}$/.test(value),
+  "Informe um @ do Instagram válido.",
+).transform((value) => value ? `@${value}` : null);
+
+const xSchema = z.string().trim().max(16).transform((value) => value.startsWith("@") ? value.slice(1) : value).refine(
+  (value) => value === "" || /^[A-Za-z0-9_]{1,15}$/.test(value),
+  "Informe um @ do X válido.",
+).transform((value) => value ? `@${value}` : null);
 
 export const profileSchema = z.object({
   name: z.string().trim().min(2).max(80),
-  phone: optionalPhoneSchema,
+  instagramHandle: instagramSchema,
+  xHandle: xSchema,
+}).superRefine((value, context) => {
+  if (!value.instagramHandle && !value.xHandle) {
+    context.addIssue({ code: "custom", path: ["instagramHandle"], message: "Preencha pelo menos Instagram ou X." });
+  }
 });
 
 export const raffleSchema = z.object({

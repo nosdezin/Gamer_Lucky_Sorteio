@@ -13,5 +13,5 @@ export async function POST(request: NextRequest) {
   const matches = user ? await verifyPassword(parsed.data.password, user.passwordHash) : false;
   if (!user || !matches) return NextResponse.json({ error: "E-mail ou senha incorretos." }, { status: 401 });
   await createSession(user);
-  return NextResponse.json({ user: { role: user.role } });
+  return NextResponse.json({ user: { role: user.role, profileCompleted: user.profileCompleted } });
 }

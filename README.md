@@ -1,36 +1,74 @@
 # Gamer Lucky
 
-Aplicação de sorteios de chaves de jogos Steam e Epic Games com Next.js, TypeScript, Prisma e SQLite. A camada de domínio usa `lib/db.ts` e Prisma como limite de persistência; nenhuma regra de negócio depende de chamadas diretas ao Supabase.
+Aplicação Next.js de sorteios de chaves Steam e Epic Games, com Prisma, SQLite no desenvolvimento e PostgreSQL/Supabase em produção.
 
 ## Desenvolvimento
 
 1. Instale Node.js 20+ e execute `npm install`.
-2. Copie `.env.example` para `.env` e defina um `AUTH_SECRET` aleatório com pelo menos 32 caracteres. `DATABASE_URL="file:./dev.db"` usa SQLite local.
-3. Execute `npm run db:push`, opcionalmente configure `ADMIN_EMAIL` e `ADMIN_PASSWORD` e rode `npm run db:seed` para criar/promover o administrador.
-4. Rode `npm run dev`. Acesse `/`, `/register`, `/login` e `/admin/login`.
+2. Copie `.env.example` para `.env` e configure um `AUTH_SECRET` aleatório com pelo menos 32 caracteres.
+3. Com SQLite: `DATABASE_URL="file:./dev.db" npm run db:push`.
+4. Configure opcionalmente `ADMIN_EMAIL` e `ADMIN_PASSWORD`, depois execute `npm run db:seed`.
+5. Execute `npm run dev`.
 
-O cadastro público cria somente contas de usuário. Administradores são criados/promovidos apenas pelo seed com acesso ao ambiente do servidor. Senhas de 12 a 128 caracteres são validadas no servidor e armazenadas com scrypt; caracteres especiais são aceitos. As rotas consultam novamente o usuário e seu papel no banco antes de autorizar operações. O perfil em `/perfil` permite editar nome, telefone/WhatsApp e enviar/remover foto do avatar.
+O cadastro público cria somente usuários. Administradores são criados/promovidos pelo seed, no servidor. Senhas de 12–128 caracteres usam scrypt. Após cadastrar, o usuário recebe um aviso de onboarding e deve preencher o Instagram ou a conta do X antes de participar de sorteios.
 
-## Persistência e imagens
+## Persistência e uploads
 
-O SQLite é o banco de desenvolvimento padrão. O acesso e as transações usam Prisma, com consultas parametrizadas pelo ORM; a camada da aplicação não executa SQL concatenado nem utiliza o SDK do Supabase. As fotos enviadas (PNG, JPG ou WebP) são validadas no servidor e armazenadas como bytes no modelo `ImageAsset` do banco, com limite de 2 MB para avatar e 5 MB para foto de sorteio. Assim, imagens locais persistem junto com o arquivo SQLite depois de reiniciar o servidor. A rota de imagens escolhe acesso privado para avatares e público para imagens de sorteios, e os uploads ignoram nomes de arquivo para armazenamento.
+SQLite é o banco de desenvolvimento e mantém as imagens em `ImageAsset.data`, para que uploads locais continuem disponíveis após reiniciar. Com PostgreSQL/Supabase, os arquivos ficam no Supabase Storage; o Postgres guarda somente o caminho (`storagePath`) e o tipo MIME em `ImageAsset`. A aplicação usa a API REST do Storage apenas no servidor e não exige o SDK do Supabase.
 
-Para produção no Supabase, use um projeto PostgreSQL: troque o `provider` do datasource Prisma para `postgresql`, configure `DATABASE_URL` com a connection string do Supabase, gere/aplique o schema com Prisma e mantenha as operações da aplicação através do cliente `lib/db.ts`. SQLite e PostgreSQL exigem geração do cliente Prisma para o provider escolhido; os bytes ficam no banco em ambos os casos, sem dependência de disco local ou de um serviço de arquivos. BLOBs no banco são simples e confiáveis para este app e seus limites de upload; com volume alto de imagens, armazenamento de objetos (por exemplo, bucket Supabase Storage) reduziria o crescimento de backups e do banco.
+PNG, JPG e WebP são validados pelo conteúdo real, pelo MIME e pelo tamanho. Avatares têm limite de 2 MB; imagens de sorteio têm limite de 5 MB. Nomes de objetos são gerados pelo servidor; o nome enviado pelo usuário não é usado. Avatares ficam em bucket privado e as imagens de sorteio em bucket público para poderem ser exibidas sem autenticação.
 
-As imagens dos sorteios aparecem em cartões com cerca de 350 × 170 px e em detalhes com até 690 × 280 px. Recomendação: **2000 × 900 px (20:9)**, em WebP ou JPEG, com o assunto principal centralizado para tolerar os recortes responsivos. O formulário de criação mostra uma prévia local antes do envio.
+Recomendação para fotos de sorteio: 2000 × 900 px, proporção 20:9, WebP ou JPEG, assunto centralizado.
 
-## Sync Pay
+## Configuração Supabase
 
-Não há credenciais ou contrato oficial do Sync Pay fornecidos neste projeto, portanto pagamentos não são simulados. Sem `SYNCPAY_CREATE_PAYMENT_URL` e `SYNCPAY_API_TOKEN`, a participação em sorteios pagos retorna estado de integração indisponível e não reserva número.
+1. Crie um projeto e escolha uma senha forte para o banco. Em **Project Settings → Database → Connection string**, copie as URLs PostgreSQL. Configure `DIRECT_URL` com a conexão direta (porta `5432`) e `DATABASE_URL` com a connection string do pooler (porta `6543`, modo *Transaction*). Substitua os placeholders e faça URL-encode de caracteres especiais da senha.
+2. Em **Project Settings → API**, copie a **Project URL** para `SUPABASE_URL` e a chave **service_role** para `SUPABASE_SERVICE_ROLE_KEY`. A service-role key ignora políticas RLS; mantenha-a exclusivamente no servidor, nunca use `NEXT_PUBLIC_` e nunca a compartilhe ou comite. `SUPABASE_ANON_KEY` não é necessária pelo fluxo atual.
+3. Configure buckets em **Storage → New bucket**:
 
-Para habilitar o adaptador, configure a URL HTTPS de criação de cobrança e token do lojista. O adaptador envia `POST` JSON `{ "amount": 12.34, "currency": "BRL", "reference_id": "<id interno>", "description": "..." }` com `Authorization: Bearer <token>` e espera `{ "id": "<id do provedor>", "qr_code": "<Pix copia e cola>", "qr_code_image": "data:image/png;base64,..." }`; `qr_code_image` é opcional e o QR é gerado localmente a partir de `qr_code`. Confirme e mapeie esse contrato para a documentação/conta Sync Pay da sua operação antes de apontar para produção.
+   | Nome exato | Acesso | Limite | MIME permitidos |
+   |---|---|---:|---|
+   | `gamer-lucky-avatars` | privado | 2 MB | `image/jpeg`, `image/png`, `image/webp` |
+   | `gamer-lucky-raffle-images` | público | 5 MB | `image/jpeg`, `image/png`, `image/webp` |
 
-Configure `SYNCPAY_WEBHOOK_SECRET` para autenticar notificações. O webhook `POST /api/payments/webhook` recebe `x-syncpay-signature: sha256=<HMAC-SHA256 do corpo bruto>` e JSON `{ "reference_id": "<id interno do pagamento>", "status": "paid" | "failed" }`. Eventos só alteram pagamentos pendentes; atualizações de pagamento e participação são transacionais.
+   Não crie políticas de escrita para `anon`/`authenticated`. O backend acessa ambos os buckets com a service-role key. O bucket público permite leitura pública das imagens de sorteio; o bucket de avatares não deve ser marcado como público. A rota da aplicação autentica o dono do avatar antes de lê-lo.
+4. Gere o cliente e aplique a migration incluída: `npm run db:supabase:generate && npm run db:supabase:migrate`. Isso cria as tabelas, índices, relacionamentos e habilita RLS nas tabelas do app.
+5. Configure `AUTH_SECRET` (32+ caracteres aleatórios) e, se necessário, as variáveis AbacatePay descritas abaixo no ambiente do servidor. Não envie nenhuma chave privada pelo chat.
+
+**RLS:** sim, RLS deve estar habilitado nas tabelas do banco. A migration SQL já executa `ENABLE ROW LEVEL SECURITY` para `User`, `Raffle`, `Entry`, `Payment` e `ImageAsset`, e cria políticas que negam operações aos papéis `anon` e `authenticated`. Não é necessário habilitar manualmente novamente no painel. O Prisma acessa o Postgres pelo servidor com a conexão de banco configurada; não use a chave `anon` para operações do app. Não ative `FORCE ROW LEVEL SECURITY` no usuário proprietário do banco, pois as rotas do servidor precisam operar nas tabelas.
+
+**RLS do Storage:** o Supabase mantém RLS em `storage.objects`. Não adicione políticas públicas de escrita nem políticas para os papéis `anon`/`authenticated`. O app envia, lê e remove objetos somente por rotas server-side com a service-role key. A opção de bucket público libera somente leitura pública do bucket de imagens de sorteio; avatares permanecem privados. Não há transação distribuída entre Storage e Postgres: o app remove o novo objeto se a transação do banco falhar e registra falhas de limpeza de objetos antigos, que podem exigir remoção manual no painel.
+
+| Tabela | Colunas |
+|---|---|
+| `User` | `id TEXT PK`, `name TEXT`, `email TEXT UNIQUE`, `passwordHash TEXT`, `role TEXT (USER/ADMIN)`, `instagramHandle TEXT NULL`, `xHandle TEXT NULL`, `profileCompleted BOOLEAN default false`, `avatarUrl TEXT NULL`, `avatarImageId TEXT UNIQUE NULL`, `createdAt TIMESTAMPTZ` |
+| `Raffle` | `id TEXT PK`, `title TEXT`, `description TEXT`, `prize TEXT`, `platform TEXT default STEAM`, `imageUrl TEXT NULL`, `imageAssetId TEXT UNIQUE NULL`, `priceCents INTEGER`, `entryLimit INTEGER`, `status TEXT (OPEN/DRAWN)`, `winnerNumber INTEGER NULL`, `winnerUserId TEXT NULL`, `createdAt TIMESTAMPTZ`, `drawnAt TIMESTAMPTZ NULL` |
+| `Entry` | `id TEXT PK`, `raffleId TEXT FK Raffle`, `userId TEXT FK User`, `number INTEGER`, `status TEXT (PENDING/PAID)`, `createdAt TIMESTAMPTZ`, UNIQUE `(raffleId, number)` |
+| `Payment` | `id TEXT PK`, `entryId TEXT UNIQUE FK Entry`, `amountCents INTEGER`, `status TEXT (PENDING/PAID/FAILED)`, `providerId TEXT NULL`, `pixPayload TEXT NULL`, `qrCodeDataUrl TEXT NULL`, `createdAt TIMESTAMPTZ`, `updatedAt TIMESTAMPTZ` |
+| `ImageAsset` | `id TEXT PK`, `storagePath TEXT NOT NULL`, `mimeType TEXT NOT NULL`, `createdAt TIMESTAMPTZ` |
+
+Índices: `Entry(userId,status)`, `Entry(raffleId,status)`, `User(email)`, UNIQUE `(raffleId,number)`. `User.avatarImageId` e `Raffle.imageAssetId` referenciam `ImageAsset`.
+
+## AbacatePay
+
+Crie uma chave API v2 no modo teste (`abc_dev_...`) ou produção (`abc_prod_...`) com a permissão `TRANSPARENT:CREATE`. Configure no servidor:
+
+- `ABACATEPAY_API_TOKEN`
+- `ABACATEPAY_WEBHOOK_SECRET`
+- `ABACATEPAY_WEBHOOK_PUBLIC_KEY`
+
+O backend chama `POST https://api.abacatepay.com/v2/transparents/create` com `method: "PIX"`, `amount` em centavos, `externalId` igual ao ID interno do `Payment`, descrição e `expiresIn: 3600`. O valor mínimo é R$ 1,00. A resposta usa `id`, `brCode` e `brCodeBase64`.
+
+No dashboard da AbacatePay, crie um webhook v2 HTTPS público em `/api/payments/webhook`, com secret de 32+ caracteres. Selecione `transparent.completed` e `transparent.refunded`. Configure o secret no mesmo ambiente da chave.
+
+O endpoint valida `X-Webhook-Secret` em tempo constante e `X-Webhook-Signature` como HMAC-SHA256 base64 da chave pública da AbacatePay sobre o corpo bruto. Somente `transparent.completed` confirma o pagamento e a participação; `transparent.refunded`, `transparent.disputed` e `transparent.lost` não confirmam. O status não é definido pelo navegador nem pelo retorno do cliente.
 
 ## Comandos
 
-- `npm test` — testes focados de validação, sorteio e assinatura de webhook.
-- `npm run build` — gera o cliente Prisma e compila Next.js.
-- `npm run db:push` — sincroniza schema com o banco SQLite de desenvolvimento.
-
-Em produção, defina `DATABASE_URL`, `AUTH_SECRET`, as variáveis Sync Pay e utilize HTTPS. Para migrar de SQLite para Supabase/PostgreSQL, altere o provider e a URL no Prisma, gere/aplique migrações e mantenha o domínio usando os repositórios Prisma existentes.
+- `npm test` — testes Jest focados.
+- `npm run lint` — ESLint.
+- `npm run build` — Prisma SQLite, lint e build Next.js.
+- `npm run db:push` — schema SQLite.
+- `npm run db:supabase:generate` — gera Prisma para PostgreSQL/Supabase.
+- `npm run db:supabase:push` — sincroniza o schema Supabase.
+- `npm run db:supabase:migrate` — aplica migrations Supabase.
