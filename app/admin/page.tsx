@@ -21,5 +21,5 @@ export default async function AdminPage() {
     paidCount: raffle.entries.filter((entry) => entry.status === "PAID").length,
     pendingCount: raffle.entries.filter((entry) => entry.status === "PENDING").length,
   }));
-  return <main className="dashboard-page wrap"><div className="dashboard-top"><div><p className="eyebrow">PAINEL DE CONTROLE</p><h1>Olá, {user.name.split(" ")[0]} <span>✦</span></h1><p>Gerencie seus sorteios com transparência.</p></div><LogoutButton /></div><AdminPanel raffles={serialized} /></main>;
+  return <main className="dashboard-page wrap"><div className="dashboard-top"><div><p className="eyebrow">PAINEL DE CONTROLE</p><h1>Olá, {user.name.split(" ")[0]} <span>✦</span></h1><p>Gerencie os sorteios de chaves de jogos.</p></div><LogoutButton /></div><AdminPanel raffles={serialized} /></main>;
 }

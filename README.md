@@ -1,6 +1,6 @@
-# Sorteio
+# Gamer Lucky
 
-Aplicação de sorteios com Next.js, TypeScript, Prisma e SQLite. A camada de domínio usa `lib/db.ts` e Prisma como limite de persistência; nenhuma regra de negócio depende de chamadas diretas ao Supabase.
+Aplicação de sorteios de chaves de jogos Steam e Epic Games com Next.js, TypeScript, Prisma e SQLite. A camada de domínio usa `lib/db.ts` e Prisma como limite de persistência; nenhuma regra de negócio depende de chamadas diretas ao Supabase.
 
 ## Desenvolvimento
 
@@ -9,7 +9,15 @@ Aplicação de sorteios com Next.js, TypeScript, Prisma e SQLite. A camada de do
 3. Execute `npm run db:push`, opcionalmente configure `ADMIN_EMAIL` e `ADMIN_PASSWORD` e rode `npm run db:seed` para criar/promover o administrador.
 4. Rode `npm run dev`. Acesse `/`, `/register`, `/login` e `/admin/login`.
 
-O cadastro público cria somente contas de usuário. Administradores são criados/promovidos apenas pelo seed com acesso ao ambiente do servidor. Senhas são armazenadas com bcrypt; as rotas consultam novamente o usuário e seu papel no banco antes de autorizar operações.
+O cadastro público cria somente contas de usuário. Administradores são criados/promovidos apenas pelo seed com acesso ao ambiente do servidor. Senhas de 12 a 128 caracteres são validadas no servidor e armazenadas com scrypt; caracteres especiais são aceitos. As rotas consultam novamente o usuário e seu papel no banco antes de autorizar operações. O perfil em `/perfil` permite editar nome, telefone/WhatsApp e enviar/remover foto do avatar.
+
+## Persistência e imagens
+
+O SQLite é o banco de desenvolvimento padrão. O acesso e as transações usam Prisma, com consultas parametrizadas pelo ORM; a camada da aplicação não executa SQL concatenado nem utiliza o SDK do Supabase. As fotos enviadas (PNG, JPG ou WebP) são validadas no servidor e armazenadas como bytes no modelo `ImageAsset` do banco, com limite de 2 MB para avatar e 5 MB para foto de sorteio. Assim, imagens locais persistem junto com o arquivo SQLite depois de reiniciar o servidor. A rota de imagens escolhe acesso privado para avatares e público para imagens de sorteios, e os uploads ignoram nomes de arquivo para armazenamento.
+
+Para produção no Supabase, use um projeto PostgreSQL: troque o `provider` do datasource Prisma para `postgresql`, configure `DATABASE_URL` com a connection string do Supabase, gere/aplique o schema com Prisma e mantenha as operações da aplicação através do cliente `lib/db.ts`. SQLite e PostgreSQL exigem geração do cliente Prisma para o provider escolhido; os bytes ficam no banco em ambos os casos, sem dependência de disco local ou de um serviço de arquivos. BLOBs no banco são simples e confiáveis para este app e seus limites de upload; com volume alto de imagens, armazenamento de objetos (por exemplo, bucket Supabase Storage) reduziria o crescimento de backups e do banco.
+
+As imagens dos sorteios aparecem em cartões com cerca de 350 × 170 px e em detalhes com até 690 × 280 px. Recomendação: **2000 × 900 px (20:9)**, em WebP ou JPEG, com o assunto principal centralizado para tolerar os recortes responsivos. O formulário de criação mostra uma prévia local antes do envio.
 
 ## Sync Pay
 

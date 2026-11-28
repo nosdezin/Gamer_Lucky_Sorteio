@@ -30,7 +30,7 @@ export async function getCurrentUser() {
   if (!session) return null;
   return db.user.findUnique({
     where: { id: session.userId },
-    select: { id: true, name: true, email: true, role: true },
+    select: { id: true, name: true, email: true, role: true, phone: true, avatarUrl: true, avatarImageId: true },
   });
 }
 

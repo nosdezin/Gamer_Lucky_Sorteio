@@ -14,16 +14,21 @@ export const loginSchema = z.object({
   password: z.string().min(1).max(128),
 });
 
-const safeImageUrl = z.string().url().max(2048).refine((value) => {
-  const protocol = new URL(value).protocol;
-  return protocol === "https:" || protocol === "http:";
-}, "Use uma URL HTTP ou HTTPS.");
+const optionalPhoneSchema = z.string().trim().max(24).refine(
+  (value) => value === "" || /^\+?[0-9\s().-]{7,20}$/.test(value),
+  "Informe um telefone válido.",
+).transform((value) => value || null);
+
+export const profileSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  phone: optionalPhoneSchema,
+});
 
 export const raffleSchema = z.object({
   title: z.string().trim().min(3).max(100),
   description: z.string().trim().min(10).max(3000),
   prize: z.string().trim().min(2).max(160),
-  imageUrl: z.union([z.literal(""), safeImageUrl]).optional(),
+  platform: z.enum(["STEAM", "EPIC"]),
   priceCents: z.number().int().min(0).max(100_000_000),
   entryLimit: z.number().int().min(2).max(500),
 });

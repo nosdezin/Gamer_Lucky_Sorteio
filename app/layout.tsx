@@ -1,16 +1,24 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { SiteHeader } from "@/components/site-header";
+import { PageTransition } from "@/components/page-transition";
+import { getCurrentUser } from "@/lib/auth";
 
 export const metadata: Metadata = {
-  title: "Sorteio — sua chance começa aqui",
-  description: "Participe de sorteios transparentes e acompanhe seus números.",
+  title: "Gamer Lucky — chaves de jogos, sua próxima vitória",
+  description: "Participe de sorteios de chaves de jogos Steam e Epic Games. Escolha seu número e acompanhe tudo com transparência.",
+  applicationName: "Gamer Lucky",
+  icons: {
+    icon: "/icon.svg",
+    shortcut: "/icon.svg",
+  },
 };
 
-export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  const user = await getCurrentUser();
   return (
     <html lang="pt-BR" suppressHydrationWarning>
-      <body><SiteHeader />{children}</body>
+      <body><SiteHeader user={user} /><PageTransition>{children}</PageTransition></body>
     </html>
   );
 }

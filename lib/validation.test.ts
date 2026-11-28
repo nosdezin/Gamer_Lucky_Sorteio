@@ -1,4 +1,5 @@
-import { drawSchema, raffleSchema, registerSchema } from "@/lib/validation";
+import { drawSchema, profileSchema, raffleSchema, registerSchema } from "@/lib/validation";
+import { MAX_AVATAR_BYTES, MAX_RAFFLE_IMAGE_BYTES, validateImageFile } from "@/lib/image-upload";
 
 describe("server-side input validation", () => {
   it("accepts long passwords with special characters", () => {
@@ -16,14 +17,30 @@ describe("server-side input validation", () => {
     expect(registerSchema.safeParse({ name: "Rafa", email: "rafa@example.com", password: "x".repeat(129) }).success).toBe(false);
   });
 
-  it("rejects image URLs with executable schemes and invalid raffle limits", () => {
-    const base = { title: "Sorteio legal", description: "Descrição suficiente para o sorteio.", prize: "Bicicleta", priceCents: 0, entryLimit: 50 };
-    expect(raffleSchema.safeParse({ ...base, imageUrl: "javascript:alert(1)" }).success).toBe(false);
+  it("rejects invalid raffle limits", () => {
+    const base = { title: "Chave de jogo", description: "Descrição suficiente para o sorteio.", prize: "Hollow Knight", platform: "STEAM", priceCents: 0, entryLimit: 50 };
     expect(raffleSchema.safeParse({ ...base, entryLimit: 501 }).success).toBe(false);
+    expect(raffleSchema.safeParse({ ...base, platform: "OTHER" }).success).toBe(false);
   });
 
   it("requires a number for fixed draws", () => {
     expect(drawSchema.safeParse({ mode: "fixed" }).success).toBe(false);
     expect(drawSchema.safeParse({ mode: "random" }).success).toBe(true);
+  });
+
+  it("validates optional profile details", () => {
+    expect(profileSchema.safeParse({ name: "Rafa Silva", phone: "" }).success).toBe(true);
+    expect(profileSchema.safeParse({ name: "Rafa Silva", phone: "11999999999" }).success).toBe(true);
+    expect(profileSchema.safeParse({ name: "Rafa Silva", phone: "not a phone" }).success).toBe(false);
+  });
+
+  it("validates uploaded image content, MIME, and size on the server", async () => {
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, ...new Array(8).fill(0), 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]);
+    const valid = new File([png], "../../avatar.png", { type: "image/png" });
+    await expect(validateImageFile(valid, MAX_AVATAR_BYTES)).resolves.toMatchObject({ mimeType: "image/png" });
+    await expect(validateImageFile(new File([], "", { type: "application/octet-stream" }), MAX_AVATAR_BYTES)).resolves.toBeNull();
+    await expect(validateImageFile(new File(["<svg/>"], "x.svg", { type: "image/png" }), MAX_AVATAR_BYTES)).rejects.toThrow("conteúdo");
+    await expect(validateImageFile(new File([new Uint8Array(MAX_RAFFLE_IMAGE_BYTES + 1)], "huge.jpg", { type: "image/jpeg" }), MAX_RAFFLE_IMAGE_BYTES)).rejects.toThrow("5 MB");
+    await expect(validateImageFile(new File([png], "misleading.jpg", { type: "image/jpeg" }), MAX_AVATAR_BYTES)).rejects.toThrow("não corresponde");
   });
 });

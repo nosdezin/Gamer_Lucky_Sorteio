@@ -8,12 +8,12 @@ export async function middleware(request: NextRequest) {
 
   if (pathname.startsWith("/admin") && !pathname.startsWith("/admin/login")) {
     if (!session || session.role !== "ADMIN") return NextResponse.redirect(new URL("/admin/login", request.url));
-  } else if ((pathname.startsWith("/dashboard") || pathname.startsWith("/payment")) && !session) {
+  } else if ((pathname.startsWith("/dashboard") || pathname.startsWith("/payment") || pathname.startsWith("/perfil")) && !session) {
     return NextResponse.redirect(new URL("/login", request.url));
   }
   return NextResponse.next();
 }
 
 export const config = {
-  matcher: ["/dashboard/:path*", "/payment/:path*", "/admin/:path*"],
+  matcher: ["/dashboard/:path*", "/payment/:path*", "/perfil/:path*", "/admin/:path*"],
 };
