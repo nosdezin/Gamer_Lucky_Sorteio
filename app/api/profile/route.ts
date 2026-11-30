@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { errorResponse } from "@/lib/http";
 import { db } from "@/lib/db";
-import { profileSchema } from "@/lib/validation";
+import { deleteAccountSchema, profileSchema } from "@/lib/validation";
 import { isUploadTooLarge, MAX_AVATAR_BYTES, validateImageFile } from "@/lib/image-upload";
 import { deleteStoredImage, storeLocalImageData, uploadStoredImage } from "@/lib/image-storage";
+import { verifyPassword } from "@/lib/password";
 
 export async function PUT(request: NextRequest) {
   try {
@@ -89,6 +90,56 @@ export async function PUT(request: NextRequest) {
       }
     }
     return NextResponse.json({ user: profile });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+export async function DELETE(request: NextRequest) {
+  try {
+    const user = await requireUser();
+    if (user.role !== "USER") {
+      return NextResponse.json({ error: "Contas de administrador não podem ser excluídas por este fluxo." }, { status: 403 });
+    }
+
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: "Confirme sua senha atual para excluir a conta." }, { status: 400 });
+    }
+    const parsed = deleteAccountSchema.safeParse(body);
+    if (!parsed.success) return NextResponse.json({ error: "Informe sua senha atual." }, { status: 400 });
+
+    const account = await db.user.findUnique({
+      where: { id: user.id },
+      select: { role: true, passwordHash: true, avatarImage: { select: { id: true, storagePath: true } } },
+    });
+    if (!account || account.role !== "USER") {
+      return NextResponse.json({ error: "Conta não disponível para exclusão." }, { status: 403 });
+    }
+    if (!(await verifyPassword(parsed.data.password, account.passwordHash))) {
+      return NextResponse.json({ error: "A senha atual não confere." }, { status: 400 });
+    }
+
+    await db.$transaction(async (transaction) => {
+      await transaction.user.delete({ where: { id: user.id } });
+      if (account.avatarImage) {
+        await transaction.imageAsset.delete({ where: { id: account.avatarImage.id } });
+      }
+    });
+
+    if (account.avatarImage) {
+      try {
+        await deleteStoredImage(account.avatarImage.storagePath, "avatar");
+      } catch (error) {
+        console.error("Falha ao remover avatar após exclusão de conta.", error);
+      }
+    }
+
+    const response = NextResponse.json({ ok: true });
+    response.cookies.delete("sorteio_session");
+    return response;
   } catch (error) {
     return errorResponse(error);
   }

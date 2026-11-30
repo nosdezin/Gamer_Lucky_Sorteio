@@ -12,8 +12,8 @@ export function RaffleCard({ raffle }: { raffle: { id: string; title: string; pr
       <div className="raffle-card-content">
         <span className="platform-badge">{raffle.platform === "EPIC" ? "EPIC GAMES" : "STEAM"}</span>
         <p className="eyebrow game-eyebrow">CHAVE DE JOGO</p>
-        <h3>{raffle.prize}</h3>
-        <p className="raffle-card-title">{raffle.title}</p>
+        <h3 title={raffle.prize}>{raffle.prize}</h3>
+        <p className="raffle-card-title" title={raffle.title}>{raffle.title}</p>
         <div className="raffle-card-meta"><span>{raffle.entries.length}/{raffle.entryLimit} números</span><strong>{price} <small>/ número</small></strong></div>
         <Link className="button button-primary button-wide" href={`/sorteios/${raffle.id}`}>Ver sorteio <span aria-hidden>→</span></Link>
       </div>

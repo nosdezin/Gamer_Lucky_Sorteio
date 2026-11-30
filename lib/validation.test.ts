@@ -1,4 +1,4 @@
-import { drawSchema, profileSchema, raffleSchema, registerSchema } from "@/lib/validation";
+import { deleteAccountSchema, drawSchema, profileSchema, raffleSchema, registerSchema } from "@/lib/validation";
 import { MAX_AVATAR_BYTES, MAX_RAFFLE_IMAGE_BYTES, validateImageFile } from "@/lib/image-upload";
 
 describe("server-side input validation", () => {
@@ -33,6 +33,12 @@ describe("server-side input validation", () => {
     expect(profileSchema.safeParse({ name: "Rafa Silva", instagramHandle: "", xHandle: "@rafa_x" }).success).toBe(true);
     expect(profileSchema.safeParse({ name: "Rafa Silva", instagramHandle: "", xHandle: "" }).success).toBe(false);
     expect(profileSchema.safeParse({ name: "Rafa Silva", instagramHandle: "@bad handle", xHandle: "" }).success).toBe(false);
+  });
+
+  it("requires the current password to confirm account deletion", () => {
+    expect(deleteAccountSchema.safeParse({ password: "my-current-password" }).success).toBe(true);
+    expect(deleteAccountSchema.safeParse({ password: "" }).success).toBe(false);
+    expect(deleteAccountSchema.safeParse({ password: "x".repeat(129) }).success).toBe(false);
   });
 
   it("validates uploaded image content, MIME, and size on the server", async () => {

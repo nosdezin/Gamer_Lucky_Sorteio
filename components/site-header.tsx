@@ -30,7 +30,7 @@ export function SiteHeader({ user }: { user: HeaderUser }) {
       </Link>
       <nav aria-label="Navegação principal">
         <Link href="/#sorteios">Jogos em sorteio</Link>
-        {user && <Link href={user.role === "ADMIN" ? "/admin" : "/dashboard"}>{user.role === "ADMIN" ? "Painel admin" : "Minha conta"}</Link>}
+        {user && <Link href={user.role === "ADMIN" ? "/admin" : "/dashboard"}>{user.role === "ADMIN" ? "Painel admin" : "Minha cartela"}</Link>}
       </nav>
       <div className="header-actions">
         <button className="theme-toggle" onClick={toggleTheme} aria-label="Alternar tema">{dark ? "☀" : "☾"}</button>

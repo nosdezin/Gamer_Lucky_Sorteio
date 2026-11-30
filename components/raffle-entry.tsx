@@ -2,23 +2,26 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { calculateEntryTotal, toggleSelectedNumber } from "@/lib/entry-selection";
 
 export function RaffleEntry({ raffleId, entryLimit, priceCents, reservedNumbers }: { raffleId: string; entryLimit: number; priceCents: number; reservedNumbers: number[] }) {
-  const [number, setNumber] = useState<number | null>(null);
+  const [selectedNumbers, setSelectedNumbers] = useState<number[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const router = useRouter();
   const price = priceCents === 0 ? "Grátis" : (priceCents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+  const totalCents = calculateEntryTotal(priceCents, selectedNumbers);
+  const total = totalCents === 0 ? "Grátis" : (totalCents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
   async function join() {
-    if (!number) return;
+    if (selectedNumbers.length === 0) return;
     setBusy(true);
     setError("");
     try {
       const response = await fetch(`/api/raffles/${raffleId}/entries`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ number }),
+        body: JSON.stringify({ numbers: selectedNumbers }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error);
@@ -36,12 +39,14 @@ export function RaffleEntry({ raffleId, entryLimit, priceCents, reservedNumbers 
       <div className="entry-heading"><div><p className="eyebrow">ESCOLHA SEU NÚMERO</p><h2>Qual vai ser o seu?</h2></div><span className="price-chip">{price}</span></div>
       <div className="number-grid" aria-label="Números disponíveis">
         {Array.from({ length: entryLimit }, (_, index) => index + 1).map((value) => (
-          <button key={value} type="button" disabled={reservedNumbers.includes(value)} aria-label={reservedNumbers.includes(value) ? `Número ${value} indisponível` : `Escolher número ${value}`} className={`number-cell ${number === value ? "selected" : ""}`} onClick={() => setNumber(value)}>{String(value).padStart(2, "0")}</button>
+          <button key={value} type="button" disabled={reservedNumbers.includes(value)} aria-label={reservedNumbers.includes(value) ? `Número ${value} indisponível` : `${selectedNumbers.includes(value) ? "Desmarcar" : "Selecionar"} número ${value}`} aria-pressed={selectedNumbers.includes(value)} className={`number-cell ${selectedNumbers.includes(value) ? "selected" : ""}`} onClick={() => setSelectedNumbers((current) => toggleSelectedNumber(current, value))}>{String(value).padStart(2, "0")}</button>
         ))}
       </div>
+      {selectedNumbers.length > 0 && <p className="selected-numbers-summary">{selectedNumbers.length} {selectedNumbers.length === 1 ? "número selecionado" : "números selecionados"} · Total: <strong>{total}</strong></p>}
       {error && <p className="form-error" role="alert">{error}</p>}
-      <button className="button button-primary button-wide" disabled={!number || busy} onClick={join}>{busy ? "Processando..." : `Participar${number ? ` com o nº ${String(number).padStart(2, "0")}` : ""}`}</button>
-      <p className="subtle-text">O número só é confirmado após a aprovação do pagamento, quando aplicável.</p>
+      <button className="button button-primary button-wide" disabled={!selectedNumbers.length || busy || (priceCents > 0 && totalCents < 100)} onClick={join}>{busy ? "Processando..." : selectedNumbers.length ? `Participar com ${selectedNumbers.length} ${selectedNumbers.length === 1 ? "número" : "números"}` : "Selecione seus números"}</button>
+      {priceCents > 0 && selectedNumbers.length > 0 && totalCents < 100 && <p className="form-error">O total precisa ser de pelo menos R$ 1,00 para gerar um Pix.</p>}
+      <p className="subtle-text">O total é calculado no servidor e a participação será confirmada após o pagamento, quando aplicável.</p>
     </section>
   );
 }

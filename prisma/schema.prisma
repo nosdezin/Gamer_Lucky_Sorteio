@@ -77,21 +77,24 @@ model Entry {
   id        String      @id @default(cuid())
   raffleId  String
   userId    String
+  paymentId String?
   number    Int
   status    EntryStatus @default(PENDING)
   createdAt DateTime    @default(now())
   raffle    Raffle      @relation(fields: [raffleId], references: [id], onDelete: Cascade)
   user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  payment   Payment?
+  payment   Payment?    @relation("LegacyPayment")
+  paymentBatch Payment? @relation("EntryPaymentBatch", fields: [paymentId], references: [id], onDelete: SetNull)
 
   @@unique([raffleId, number])
   @@index([userId, status])
   @@index([raffleId, status])
+  @@index([paymentId])
 }
 
 model Payment {
   id            String        @id @default(cuid())
-  entryId       String        @unique
+  entryId       String?       @unique
   amountCents   Int
   status        PaymentStatus @default(PENDING)
   providerId    String?
@@ -99,5 +102,20 @@ model Payment {
   qrCodeDataUrl String?
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
-  entry         Entry         @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  entry         Entry?        @relation("LegacyPayment", fields: [entryId], references: [id], onDelete: Cascade)
+  entries       Entry[]       @relation("EntryPaymentBatch")
+}
+
+model PasswordResetChallenge {
+  id              String   @id @default(cuid())
+  email           String
+  codeHash        String
+  requestIpHash   String
+  attemptCount    Int      @default(0)
+  expiresAt       DateTime
+  consumedAt      DateTime?
+  createdAt       DateTime @default(now())
+
+  @@index([email, createdAt])
+  @@index([requestIpHash, createdAt])
 }

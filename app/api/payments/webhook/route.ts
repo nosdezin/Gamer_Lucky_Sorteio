@@ -31,14 +31,20 @@ export async function POST(request: NextRequest) {
   if (!paymentId) return NextResponse.json({ error: "Evento sem referência interna." }, { status: 400 });
   try {
     await db.$transaction(async (transaction) => {
-      const payment = await transaction.payment.findUnique({ where: { id: paymentId }, include: { entry: true } });
+      const payment = await transaction.payment.findUnique({ where: { id: paymentId }, include: { entries: true, entry: true } });
       if (!payment || payment.status !== "PENDING") return;
+      const entryIds = payment.entries.length
+        ? payment.entries.map((entry) => entry.id)
+        : payment.entry
+          ? [payment.entry.id]
+          : [];
+      if (entryIds.length === 0) return;
       if (event.event === "transparent.completed") {
         await transaction.payment.update({ where: { id: payment.id }, data: { status: "PAID" } });
-        await transaction.entry.update({ where: { id: payment.entryId }, data: { status: "PAID" } });
+        await transaction.entry.updateMany({ where: { id: { in: entryIds } }, data: { status: "PAID" } });
       } else if (event.event === "transparent.refunded" || event.event === "transparent.disputed" || event.event === "transparent.lost") {
         await transaction.payment.update({ where: { id: payment.id }, data: { status: "FAILED" } });
-        if (event.event !== "transparent.disputed") await transaction.entry.delete({ where: { id: payment.entryId } });
+        if (event.event !== "transparent.disputed") await transaction.entry.deleteMany({ where: { id: { in: entryIds } } });
       }
     });
     return NextResponse.json({ ok: true });

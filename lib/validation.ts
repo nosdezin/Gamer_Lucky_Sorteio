@@ -14,6 +14,17 @@ export const loginSchema = z.object({
   password: z.string().min(1).max(128),
 });
 
+export const requestPasswordResetSchema = z.object({ email: emailSchema });
+export const resetPasswordSchema = z.object({
+  email: emailSchema,
+  code: z.string().regex(/^\d{6}$/),
+  password: passwordSchema,
+});
+
+export const deleteAccountSchema = z.object({
+  password: z.string().min(1).max(128),
+});
+
 const instagramSchema = z.string().trim().max(30).transform((value) => value.startsWith("@") ? value.slice(1) : value).refine(
   (value) => value === "" || /^[A-Za-z0-9._]{1,30}$/.test(value),
   "Informe um @ do Instagram válido.",
@@ -43,8 +54,14 @@ export const raffleSchema = z.object({
   entryLimit: z.number().int().min(2).max(500),
 });
 
-export const entrySchema = z.object({
-  number: z.number().int().min(1).max(500),
+const entryNumberSchema = z.number().int().min(1).max(500);
+export const entrySchema = z.union([
+  z.object({ number: entryNumberSchema }).transform(({ number }) => ({ numbers: [number] })),
+  z.object({ numbers: z.array(entryNumberSchema).min(1).max(500) }),
+]).superRefine(({ numbers }, context) => {
+  if (new Set(numbers).size !== numbers.length) {
+    context.addIssue({ code: "custom", path: ["numbers"], message: "Remova números repetidos." });
+  }
 });
 
 export const drawSchema = z.object({

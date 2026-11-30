@@ -1,11 +1,13 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { LoadingOverlay } from "@/components/loading-overlay";
 
 export function AuthForm({ mode, adminOnly = false }: { mode: "login" | "register"; adminOnly?: boolean }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [isPending, startTransition] = useTransition();
   const router = useRouter();
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -22,8 +24,10 @@ export function AuthForm({ mode, adminOnly = false }: { mode: "login" | "registe
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Não foi possível continuar.");
       if (adminOnly && result.user.role !== "ADMIN") throw new Error("Esta conta não tem acesso de administrador.");
-      router.push(result.user.role === "ADMIN" ? "/admin" : mode === "register" || !result.user.profileCompleted ? "/perfil?onboarding=1" : "/dashboard");
-      router.refresh();
+      startTransition(() => {
+        router.push(result.user.role === "ADMIN" ? "/admin" : mode === "register" || !result.user.profileCompleted ? "/perfil?onboarding=1" : "/dashboard");
+        router.refresh();
+      });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Erro inesperado.");
     } finally {
@@ -32,6 +36,8 @@ export function AuthForm({ mode, adminOnly = false }: { mode: "login" | "registe
   }
 
   return (
+    <>
+    {(busy || isPending) && <LoadingOverlay label={mode === "login" ? "Entrando na sua conta..." : "Criando sua conta..."} />}
     <form className="form-stack" onSubmit={submit}>
       {mode === "register" && <label>Nome completo<input name="name" autoComplete="name" required minLength={2} maxLength={80} /></label>}
       <label>E-mail<input name="email" type="email" autoComplete="email" required maxLength={254} /></label>
@@ -39,5 +45,6 @@ export function AuthForm({ mode, adminOnly = false }: { mode: "login" | "registe
       {error && <p className="form-error" role="alert">{error}</p>}
       <button className="button button-primary button-wide" disabled={busy}>{busy ? "Aguarde..." : mode === "login" ? "Entrar na conta" : "Criar minha conta"}</button>
     </form>
+    </>
   );
 }

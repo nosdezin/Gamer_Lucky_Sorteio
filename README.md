@@ -12,6 +12,35 @@ Aplicação Next.js de sorteios de chaves Steam e Epic Games, com Prisma, SQLite
 
 O cadastro público cria somente usuários. Administradores são criados/promovidos pelo seed, no servidor. Senhas de 12–128 caracteres usam scrypt. Após cadastrar, o usuário recebe um aviso de onboarding e deve preencher o Instagram ou a conta do X antes de participar de sorteios.
 
+## Recuperação de senha por e-mail
+
+Selecione o provedor explicitamente com `EMAIL_PROVIDER` (`mailtrap` ou `resend`), configure `EMAIL_FROM`, `APP_URL` e `PASSWORD_RESET_SECRET` (segredo aleatório independente com pelo menos 32 caracteres; se omitido, usa `AUTH_SECRET`). Em produção, use `APP_URL` HTTPS. A API retorna indisponibilidade se o provedor selecionado estiver sem configuração; não usa outro provedor silenciosamente.
+
+### Testar com Mailtrap Email Sandbox
+
+1. Crie/abra uma conta Mailtrap e acesse **Email Testing → Sandboxes** (em algumas contas, **Sandboxes** no menu lateral). Abra o Sandbox de desenvolvimento, como **My Sandbox**.
+2. Na aba **Integration**, selecione **SMTP** e copie o Host, Port, Username e Password exibidos para aquele Sandbox. As credenciais são específicas da caixa; não use tokens de Email Sending. Consulte o [guia oficial de SMTP do Sandbox](https://docs.mailtrap.io/email-sandbox/setup/sandbox-smtp-integration.md).
+3. No `.env` local, configure:
+
+   ```dotenv
+   EMAIL_PROVIDER="mailtrap"
+   EMAIL_FROM="Gamer Lucky <noreply@example.com>"
+   APP_URL="http://localhost:3000"
+   MAILTRAP_SMTP_HOST="sandbox.smtp.mailtrap.io"
+   MAILTRAP_SMTP_PORT="2525"
+   MAILTRAP_SMTP_USER="valor Username do Sandbox"
+   MAILTRAP_SMTP_PASS="valor Password do Sandbox"
+   ```
+
+   Substitua host e porta pelos valores exibidos na tela **Integration** se forem diferentes. O envio usa TLS obrigatório via STARTTLS em portas que não sejam 465; na porta 465 usa TLS direto. Não comite o `.env` nem compartilhe as credenciais.
+4. Execute `npm run dev`, solicite a recuperação de senha com **Esqueci minha senha** e confira a mensagem na caixa do Sandbox no painel Mailtrap. O Sandbox captura os e-mails para inspeção e **não os entrega ao endereço real do destinatário**; esse ambiente serve apenas para testar layout e fluxo.
+
+Para produção, selecione `EMAIL_PROVIDER="resend"`, configure `RESEND_API_KEY` e use um remetente verificado em `EMAIL_FROM`. Não deixe credenciais SMTP do Sandbox configuradas como solução de envio de produção.
+
+O fluxo gera código aleatório de seis dígitos, persiste somente HMAC do código, expira em 10 minutos, invalida códigos anteriores e só aceita cinco tentativas. O servidor limita solicitações por endereço (3/hora) e IP (10/15 min), retorna a mesma resposta genérica para e-mails existentes e inexistentes, e consome o código uma única vez dentro da transação que atualiza a senha. O e-mail HTML tem identidade Gamer Lucky; códigos, senhas e credenciais SMTP não são gravados em logs.
+
+Após persistir um novo sorteio, o servidor agenda o anúncio fora da resposta da criação. Ele envia mensagens individuais (sem expor outros destinatários), paginadas em lotes de 100 e com até cinco envios simultâneos; cada mensagem inclui jogo, plataforma, título, preço por número e link do sorteio. Falhas de email não desfazem nem bloqueiam a criação e são registradas somente com ID do sorteio, provedor e contagem de falhas. Sem configuração do provedor, o envio é explicitamente ignorado e registrado. Esse envio usa `after()` da aplicação e não uma fila persistente; falhas não têm retry automático. Cada sorteio persistido agenda um anúncio; uma fila durável/idempotência de email não faz parte da implementação atual.
+
 ## Persistência e uploads
 
 SQLite é o banco de desenvolvimento e mantém as imagens em `ImageAsset.data`, para que uploads locais continuem disponíveis após reiniciar. Com PostgreSQL/Supabase, os arquivos ficam no Supabase Storage; o Postgres guarda somente o caminho (`storagePath`) e o tipo MIME em `ImageAsset`. A aplicação usa a API REST do Storage apenas no servidor e não exige o SDK do Supabase.
@@ -43,11 +72,14 @@ Recomendação para fotos de sorteio: 2000 × 900 px, proporção 20:9, WebP ou 
 |---|---|
 | `User` | `id TEXT PK`, `name TEXT`, `email TEXT UNIQUE`, `passwordHash TEXT`, `role TEXT (USER/ADMIN)`, `instagramHandle TEXT NULL`, `xHandle TEXT NULL`, `profileCompleted BOOLEAN default false`, `avatarUrl TEXT NULL`, `avatarImageId TEXT UNIQUE NULL`, `createdAt TIMESTAMPTZ` |
 | `Raffle` | `id TEXT PK`, `title TEXT`, `description TEXT`, `prize TEXT`, `platform TEXT default STEAM`, `imageUrl TEXT NULL`, `imageAssetId TEXT UNIQUE NULL`, `priceCents INTEGER`, `entryLimit INTEGER`, `status TEXT (OPEN/DRAWN)`, `winnerNumber INTEGER NULL`, `winnerUserId TEXT NULL`, `createdAt TIMESTAMPTZ`, `drawnAt TIMESTAMPTZ NULL` |
-| `Entry` | `id TEXT PK`, `raffleId TEXT FK Raffle`, `userId TEXT FK User`, `number INTEGER`, `status TEXT (PENDING/PAID)`, `createdAt TIMESTAMPTZ`, UNIQUE `(raffleId, number)` |
-| `Payment` | `id TEXT PK`, `entryId TEXT UNIQUE FK Entry`, `amountCents INTEGER`, `status TEXT (PENDING/PAID/FAILED)`, `providerId TEXT NULL`, `pixPayload TEXT NULL`, `qrCodeDataUrl TEXT NULL`, `createdAt TIMESTAMPTZ`, `updatedAt TIMESTAMPTZ` |
+| `Entry` | `id TEXT PK`, `raffleId TEXT FK Raffle`, `userId TEXT FK User`, `paymentId TEXT NULL FK Payment` (lote novo), `number INTEGER`, `status TEXT (PENDING/PAID)`, `createdAt TIMESTAMPTZ`, UNIQUE `(raffleId,number)` |
+| `Payment` | `id TEXT PK`, `entryId TEXT NULL UNIQUE FK Entry` (compatibilidade de cobranças antigas), `amountCents INTEGER` (total do lote), `status TEXT (PENDING/PAID/FAILED)`, `providerId TEXT NULL`, `pixPayload TEXT NULL`, `qrCodeDataUrl TEXT NULL`, `createdAt TIMESTAMPTZ`, `updatedAt TIMESTAMPTZ` |
+| `PasswordResetChallenge` | `id TEXT PK`, `email TEXT`, `codeHash TEXT`, `requestIpHash TEXT`, `attemptCount INTEGER DEFAULT 0`, `expiresAt TIMESTAMPTZ`, `consumedAt TIMESTAMPTZ NULL`, `createdAt TIMESTAMPTZ` |
 | `ImageAsset` | `id TEXT PK`, `storagePath TEXT NOT NULL`, `mimeType TEXT NOT NULL`, `createdAt TIMESTAMPTZ` |
 
-Índices: `Entry(userId,status)`, `Entry(raffleId,status)`, `User(email)`, UNIQUE `(raffleId,number)`. `User.avatarImageId` e `Raffle.imageAssetId` referenciam `ImageAsset`.
+Índices: `Entry(userId,status)`, `Entry(raffleId,status)`, `Entry(paymentId)`, `PasswordResetChallenge(email,createdAt)`, `PasswordResetChallenge(requestIpHash,createdAt)`, `User(email)`, UNIQUE `(raffleId,number)`. `User.avatarImageId` e `Raffle.imageAssetId` referenciam `ImageAsset`.
+
+Uma cobrança nova contém várias participações pelo `Entry.paymentId`; a cobrança PIX única é pelo total e o webhook confirma o lote inteiro. `Payment.entryId` legado é mantido para pagamentos já existentes.
 
 ## AbacatePay
 

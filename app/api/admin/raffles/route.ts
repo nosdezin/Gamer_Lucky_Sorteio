@@ -1,10 +1,11 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { errorResponse } from "@/lib/http";
 import { db } from "@/lib/db";
 import { raffleSchema } from "@/lib/validation";
 import { isUploadTooLarge, MAX_RAFFLE_IMAGE_BYTES, validateImageFile } from "@/lib/image-upload";
 import { deleteStoredImage, storeLocalImageData, uploadStoredImage } from "@/lib/image-storage";
+import { announceNewRaffle } from "@/lib/raffle-announcement";
 
 export async function POST(request: NextRequest) {
   try {
@@ -55,7 +56,7 @@ export async function POST(request: NextRequest) {
             imageUrl: null,
             imageAssetId: imageAsset?.id ?? null,
           },
-          select: { id: true },
+          select: { id: true, createdAt: true },
         });
       });
     } catch (error) {
@@ -68,6 +69,23 @@ export async function POST(request: NextRequest) {
       }
       throw error;
     }
+    after(async () => {
+      try {
+        await announceNewRaffle({
+          id: raffle.id,
+          title: parsed.data.title,
+          prize: parsed.data.prize,
+          platform: parsed.data.platform,
+          priceCents: parsed.data.priceCents,
+          createdAt: raffle.createdAt,
+        });
+      } catch {
+        console.error("New raffle announcement job failed.", {
+          raffleId: raffle.id,
+          provider: process.env.EMAIL_PROVIDER ?? "unset",
+        });
+      }
+    });
     return NextResponse.json({ id: raffle.id }, { status: 201 });
   } catch (error) {
     return errorResponse(error);
