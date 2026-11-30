@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { POST } from "@/app/api/raffles/[id]/entries/route";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { createMercadoPagoPixOrder, isMercadoPagoConfigured } from "@/lib/payments";
+import { createMercadoPagoPixOrder, getMercadoPagoReadiness, isMercadoPagoConfigured } from "@/lib/payments";
 import { Prisma } from "@prisma/client";
 
 jest.mock("@/lib/auth", () => ({ requireUser: jest.fn() }));
@@ -16,6 +16,7 @@ jest.mock("@/lib/db", () => ({
 }));
 jest.mock("@/lib/payments", () => ({
   createMercadoPagoPixOrder: jest.fn(),
+  getMercadoPagoReadiness: jest.fn(),
   isMercadoPagoConfigured: jest.fn(),
 }));
 
@@ -40,6 +41,7 @@ describe("POST /api/raffles/[id]/entries", () => {
     jest.spyOn(console, "error").mockImplementation(() => {});
     jest.mocked(requireUser).mockResolvedValue({ id: "player-id", email: "player@example.com", role: "USER" } as never);
     jest.mocked(isMercadoPagoConfigured).mockReturnValue(true);
+    jest.mocked(getMercadoPagoReadiness).mockReturnValue({ ready: true, missingEnvironmentVariables: [] });
     mockedDb.raffle.findUnique.mockResolvedValue({
       id: "raffle-id",
       status: "OPEN",
@@ -113,6 +115,23 @@ describe("POST /api/raffles/[id]/entries", () => {
   it("rejects duplicate selected numbers before reserving any entries", async () => {
     const response = await POST(request({ numbers: [4, 4] }), { params: Promise.resolve({ id: "raffle-id" }) });
     expect(response.status).toBe(400);
+    expect(mockedDb.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("reports missing environment variable names without reserving numbers or exposing values", async () => {
+    jest.mocked(isMercadoPagoConfigured).mockReturnValue(false);
+    jest.mocked(getMercadoPagoReadiness).mockReturnValue({
+      ready: false,
+      missingEnvironmentVariables: ["MP_WEBHOOK_SECRET"],
+    });
+
+    const response = await POST(request({ numbers: [5] }), { params: Promise.resolve({ id: "raffle-id" }) });
+    const body = await response.json();
+
+    expect(response.status).toBe(503);
+    expect(body.missingEnvironmentVariables).toEqual(["MP_WEBHOOK_SECRET"]);
+    expect(body.error).toContain("MP_WEBHOOK_SECRET");
+    expect(JSON.stringify(body)).not.toContain("test-secret");
     expect(mockedDb.$transaction).not.toHaveBeenCalled();
   });
 

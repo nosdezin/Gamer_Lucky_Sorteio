@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { errorResponse } from "@/lib/http";
 import { db } from "@/lib/db";
-import { createMercadoPagoPixOrder, isMercadoPagoConfigured } from "@/lib/payments";
+import { createMercadoPagoPixOrder, getMercadoPagoReadiness, isMercadoPagoConfigured } from "@/lib/payments";
 import { entrySchema } from "@/lib/validation";
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -26,7 +26,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       return NextResponse.json({ error: "O valor total precisa ser de pelo menos R$ 1,00 para gerar um Pix." }, { status: 400 });
     }
     if (raffle.priceCents > 0 && !isMercadoPagoConfigured()) {
-      return NextResponse.json({ error: "Pagamento indisponível: Mercado Pago não está configurado. Nenhum número foi reservado." }, { status: 503 });
+      const readiness = getMercadoPagoReadiness();
+      console.error("Mercado Pago is not ready for new payments.", {
+        missingEnvironmentVariables: readiness.missingEnvironmentVariables,
+      });
+      return NextResponse.json({
+        error: `Pagamento indisponível: configure ${readiness.missingEnvironmentVariables.join(" e ")} nas variáveis de ambiente da Vercel e faça um novo deploy. Nenhum número foi reservado.`,
+        code: "MERCADO_PAGO_NOT_CONFIGURED",
+        missingEnvironmentVariables: readiness.missingEnvironmentVariables,
+      }, { status: 503 });
     }
 
     const reservation = await db.$transaction(async (transaction) => {

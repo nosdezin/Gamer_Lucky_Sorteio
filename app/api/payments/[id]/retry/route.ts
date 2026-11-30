@@ -2,14 +2,19 @@ import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { errorResponse } from "@/lib/http";
-import { createMercadoPagoPixOrder, isMercadoPagoConfigured } from "@/lib/payments";
+import { createMercadoPagoPixOrder, getMercadoPagoReadiness, isMercadoPagoConfigured } from "@/lib/payments";
 
 export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const user = await requireUser();
     const { id } = await params;
     if (!isMercadoPagoConfigured()) {
-      return NextResponse.json({ error: "Pagamento indisponível: Mercado Pago não está configurado." }, { status: 503 });
+      const readiness = getMercadoPagoReadiness();
+      return NextResponse.json({
+        error: `Pagamento indisponível: configure ${readiness.missingEnvironmentVariables.join(" e ")} nas variáveis de ambiente da Vercel e faça um novo deploy.`,
+        code: "MERCADO_PAGO_NOT_CONFIGURED",
+        missingEnvironmentVariables: readiness.missingEnvironmentVariables,
+      }, { status: 503 });
     }
 
     const payment = await db.payment.findUnique({
@@ -42,7 +47,12 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
       error: error instanceof Error ? error.message : "unknown",
     });
     if (error instanceof Error && error.message === "PAGAMENTO_INDISPONIVEL") {
-      return NextResponse.json({ error: "Pagamento indisponível: Mercado Pago não está configurado." }, { status: 503 });
+      const readiness = getMercadoPagoReadiness();
+      return NextResponse.json({
+        error: `Pagamento indisponível: configure ${readiness.missingEnvironmentVariables.join(" e ")} nas variáveis de ambiente da Vercel e faça um novo deploy.`,
+        code: "MERCADO_PAGO_NOT_CONFIGURED",
+        missingEnvironmentVariables: readiness.missingEnvironmentVariables,
+      }, { status: 503 });
     }
     return errorResponse(error);
   }

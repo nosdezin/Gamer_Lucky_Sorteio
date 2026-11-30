@@ -25,13 +25,22 @@ type MercadoPagoOrder = {
 
 const API_URL = "https://api.mercadopago.com/v1/orders";
 
+export function getMercadoPagoReadiness() {
+  const missingEnvironmentVariables = (["MP_ACCESS_TOKEN", "MP_WEBHOOK_SECRET"] as const)
+    .filter((name) => !process.env[name]?.trim());
+  return {
+    ready: missingEnvironmentVariables.length === 0,
+    missingEnvironmentVariables: [...missingEnvironmentVariables],
+  };
+}
+
 export function isMercadoPagoConfigured() {
-  return Boolean(process.env.MP_ACCESS_TOKEN && process.env.MP_WEBHOOK_SECRET);
+  return getMercadoPagoReadiness().ready;
 }
 
 function getAccessToken() {
-  const token = process.env.MP_ACCESS_TOKEN;
-  if (!token || !process.env.MP_WEBHOOK_SECRET) throw new Error("PAGAMENTO_INDISPONIVEL");
+  const token = process.env.MP_ACCESS_TOKEN?.trim();
+  if (!token || !process.env.MP_WEBHOOK_SECRET?.trim()) throw new Error("PAGAMENTO_INDISPONIVEL");
   return token;
 }
 

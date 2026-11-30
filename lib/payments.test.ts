@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import {
   createMercadoPagoPixOrder,
+  getMercadoPagoReadiness,
   isMercadoPagoOrderPaid,
   verifyMercadoPagoWebhook,
 } from "@/lib/payments";
@@ -58,6 +59,45 @@ describe("Mercado Pago Pix Order creation", () => {
     const requestBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
     expect(requestBody.transactions.payments[0].payment_method).toEqual({ id: "pix", type: "bank_transfer" });
     expect(requestBody.payer.email).toBe("player@example.com");
+  });
+});
+
+describe("Mercado Pago configuration readiness", () => {
+  const originalAccessToken = process.env.MP_ACCESS_TOKEN;
+  const originalWebhookSecret = process.env.MP_WEBHOOK_SECRET;
+
+  afterEach(() => {
+    if (originalAccessToken === undefined) delete process.env.MP_ACCESS_TOKEN;
+    else process.env.MP_ACCESS_TOKEN = originalAccessToken;
+    if (originalWebhookSecret === undefined) delete process.env.MP_WEBHOOK_SECRET;
+    else process.env.MP_WEBHOOK_SECRET = originalWebhookSecret;
+  });
+
+  it("reports only the names of missing or blank variables", () => {
+    process.env.MP_ACCESS_TOKEN = "private-access-token";
+    process.env.MP_WEBHOOK_SECRET = "  ";
+
+    expect(getMercadoPagoReadiness()).toEqual({
+      ready: false,
+      missingEnvironmentVariables: ["MP_WEBHOOK_SECRET"],
+    });
+  });
+
+  it("requires both the access token and webhook secret before enabling payment", () => {
+    process.env.MP_ACCESS_TOKEN = "private-access-token";
+    process.env.MP_WEBHOOK_SECRET = "private-webhook-secret";
+
+    expect(getMercadoPagoReadiness()).toEqual({ ready: true, missingEnvironmentVariables: [] });
+  });
+
+  it("reports both required variable names when neither is available", () => {
+    delete process.env.MP_ACCESS_TOKEN;
+    delete process.env.MP_WEBHOOK_SECRET;
+
+    expect(getMercadoPagoReadiness()).toEqual({
+      ready: false,
+      missingEnvironmentVariables: ["MP_ACCESS_TOKEN", "MP_WEBHOOK_SECRET"],
+    });
   });
 });
 

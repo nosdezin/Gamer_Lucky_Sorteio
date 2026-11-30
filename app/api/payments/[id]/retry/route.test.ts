@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { POST } from "@/app/api/payments/[id]/retry/route";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { createMercadoPagoPixOrder, isMercadoPagoConfigured } from "@/lib/payments";
+import { createMercadoPagoPixOrder, getMercadoPagoReadiness, isMercadoPagoConfigured } from "@/lib/payments";
 
 jest.mock("@/lib/auth", () => ({ requireUser: jest.fn() }));
 jest.mock("@/lib/db", () => ({
@@ -10,6 +10,7 @@ jest.mock("@/lib/db", () => ({
 }));
 jest.mock("@/lib/payments", () => ({
   createMercadoPagoPixOrder: jest.fn(),
+  getMercadoPagoReadiness: jest.fn(),
   isMercadoPagoConfigured: jest.fn(),
 }));
 
@@ -23,6 +24,7 @@ describe("POST /api/payments/[id]/retry", () => {
       email: "player@example.com",
     } as never);
     jest.mocked(isMercadoPagoConfigured).mockReturnValue(true);
+    jest.mocked(getMercadoPagoReadiness).mockReturnValue({ ready: true, missingEnvironmentVariables: [] });
     mockedPayment.findUnique.mockResolvedValue({
       id: "payment-1",
       amountCents: 500,
