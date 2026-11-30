@@ -1,66 +1,179 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import QRCode from "qrcode";
 
 export type PixCharge = { providerId: string; pixPayload: string; qrCodeDataUrl: string };
 
-export function isAbacatePayConfigured() {
-  return Boolean(
-    process.env.ABACATEPAY_API_TOKEN &&
-    process.env.ABACATEPAY_WEBHOOK_SECRET &&
-    process.env.ABACATEPAY_WEBHOOK_PUBLIC_KEY,
-  );
+type MercadoPagoOrder = {
+  id: string;
+  type?: string;
+  external_reference?: string;
+  total_amount?: string;
+  status?: string;
+  status_detail?: string;
+  transactions?: {
+    payments?: Array<{
+      amount?: string;
+      status?: string;
+      status_detail?: string;
+      payment_method?: {
+        qr_code?: string;
+        qr_code_base64?: string;
+      };
+    }>;
+  };
+};
+
+const API_URL = "https://api.mercadopago.com/v1/orders";
+
+export function isMercadoPagoConfigured() {
+  return Boolean(process.env.MP_ACCESS_TOKEN && process.env.MP_WEBHOOK_SECRET);
 }
 
-export async function createAbacatePayCharge(input: {
+function getAccessToken() {
+  const token = process.env.MP_ACCESS_TOKEN;
+  if (!token || !process.env.MP_WEBHOOK_SECRET) throw new Error("PAGAMENTO_INDISPONIVEL");
+  return token;
+}
+
+function formatAmount(amountCents: number) {
+  return (amountCents / 100).toFixed(2);
+}
+
+function getIdempotencyKey(paymentId: string) {
+  const digest = createHash("sha256").update(`gamer-lucky-payment:${paymentId}`).digest("hex").slice(0, 32).split("");
+  digest[12] = "5";
+  digest[16] = ((Number.parseInt(digest[16], 16) & 0x3) | 0x8).toString(16);
+  const hex = digest.join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+export async function createMercadoPagoPixOrder(input: {
   paymentId: string;
   amountCents: number;
   description: string;
+  payerEmail: string;
 }): Promise<PixCharge> {
-  const token = process.env.ABACATEPAY_API_TOKEN;
-  if (!token || !process.env.ABACATEPAY_WEBHOOK_SECRET || !process.env.ABACATEPAY_WEBHOOK_PUBLIC_KEY) {
-    throw new Error("PAGAMENTO_INDISPONIVEL");
+  const token = getAccessToken();
+  if (!Number.isSafeInteger(input.amountCents) || input.amountCents < 100) {
+    throw new Error("Valor inválido para criar uma cobrança Pix.");
   }
-  const endpoint = "https://api.abacatepay.com/v2/transparents/create";
-  const response = await fetch(endpoint, {
+  const amount = formatAmount(input.amountCents);
+  const response = await fetch(API_URL, {
     method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      "X-Idempotency-Key": getIdempotencyKey(input.paymentId),
+    },
     body: JSON.stringify({
-      method: "PIX",
-      data: {
-        amount: input.amountCents,
-        externalId: input.paymentId,
-        description: input.description.slice(0, 500),
-        expiresIn: 3600,
-        metadata: { paymentId: input.paymentId },
+      type: "online",
+      total_amount: amount,
+      external_reference: input.paymentId,
+      processing_mode: "automatic",
+      description: input.description.slice(0, 250),
+      transactions: {
+        payments: [{
+          amount,
+          payment_method: { id: "pix", type: "bank_transfer" },
+          expiration_time: "PT2H",
+        }],
       },
+      payer: { email: input.payerEmail },
     }),
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(15_000),
   });
-  if (!response.ok) throw new Error("Não foi possível gerar a cobrança no AbacatePay.");
-  const data: unknown = await response.json();
-  if (!data || typeof data !== "object") throw new Error("Resposta inválida do provedor de pagamento.");
-  const envelope = data as { success?: boolean; data?: Record<string, unknown>; error?: unknown };
-  if (!envelope.success || !envelope.data) throw new Error("Resposta inválida do provedor de pagamento.");
-  const result = envelope.data;
-  if (typeof result.id !== "string" || typeof result.brCode !== "string" || !result.brCode.trim()) {
-    throw new Error("Resposta inválida do provedor de pagamento.");
+  if (!response.ok) {
+    throw new Error(`Mercado Pago Orders API retornou HTTP ${response.status}.`);
   }
-  const qrCodeDataUrl =
-    typeof result.brCodeBase64 === "string" && result.brCodeBase64.startsWith("data:image/")
-      ? result.brCodeBase64
-      : await QRCode.toDataURL(result.brCode);
-  return { providerId: result.id, pixPayload: result.brCode, qrCodeDataUrl };
+  const data: unknown = await response.json();
+  if (!isRecord(data) || typeof data.id !== "string") {
+    throw new Error("Resposta inválida ao criar Order no Mercado Pago.");
+  }
+
+  const payments = isRecord(data.transactions) && Array.isArray(data.transactions.payments)
+    ? data.transactions.payments
+    : [];
+  const firstPayment = payments[0];
+  const paymentMethod = isRecord(firstPayment) && isRecord(firstPayment.payment_method)
+    ? firstPayment.payment_method
+    : null;
+  const pixPayload = paymentMethod && typeof paymentMethod.qr_code === "string"
+    ? paymentMethod.qr_code
+    : "";
+  const qrBase64 = paymentMethod && typeof paymentMethod.qr_code_base64 === "string"
+    ? paymentMethod.qr_code_base64
+    : "";
+  if (!pixPayload) throw new Error("O Mercado Pago não retornou o código Pix da Order.");
+  const qrCodeDataUrl = qrBase64
+    ? `data:image/png;base64,${qrBase64.replace(/^data:image\/png;base64,/, "")}`
+    : await QRCode.toDataURL(pixPayload);
+  return { providerId: data.id, pixPayload, qrCodeDataUrl };
 }
 
-export function verifyAbacatePayWebhook(rawBody: string, secret: string | null, signature: string | null) {
-  const configuredSecret = process.env.ABACATEPAY_WEBHOOK_SECRET;
-  const publicKey = process.env.ABACATEPAY_WEBHOOK_PUBLIC_KEY;
-  if (!configuredSecret || !publicKey || !secret || !signature) return false;
-  const secretBuffer = Buffer.from(configuredSecret);
-  const receivedSecretBuffer = Buffer.from(secret);
-  if (secretBuffer.length !== receivedSecretBuffer.length || !timingSafeEqual(secretBuffer, receivedSecretBuffer)) return false;
-  const expected = createHmac("sha256", publicKey).update(rawBody).digest("base64");
-  const expectedBuffer = Buffer.from(expected);
-  const receivedBuffer = Buffer.from(signature);
+export async function getMercadoPagoOrder(orderId: string): Promise<MercadoPagoOrder> {
+  const token = getAccessToken();
+  const response = await fetch(`${API_URL}/${encodeURIComponent(orderId)}`, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!response.ok) throw new Error(`Mercado Pago Orders API retornou HTTP ${response.status}.`);
+  const data: unknown = await response.json();
+  if (!isRecord(data) || typeof data.id !== "string") {
+    throw new Error("Resposta inválida ao consultar Order no Mercado Pago.");
+  }
+  return data as MercadoPagoOrder;
+}
+
+export function verifyMercadoPagoWebhook(input: {
+  signature: string | null;
+  requestId: string | null;
+  dataId: string | null;
+  secret?: string;
+  now?: number;
+}) {
+  const secret = input.secret ?? process.env.MP_WEBHOOK_SECRET;
+  if (!secret || !input.signature) return false;
+  let timestamp: string | undefined;
+  let receivedHash: string | undefined;
+  for (const part of input.signature.split(",")) {
+    const separator = part.indexOf("=");
+    if (separator < 0) continue;
+    const key = part.slice(0, separator).trim();
+    const value = part.slice(separator + 1).trim();
+    if (key === "ts") timestamp = value;
+    if (key === "v1") receivedHash = value;
+  }
+  if (!timestamp || !/^\d+$/.test(timestamp) || !receivedHash || !/^[a-f0-9]{64}$/i.test(receivedHash)) return false;
+  const ts = Number(timestamp);
+  if (!Number.isSafeInteger(ts) || Math.abs((input.now ?? Date.now()) - ts * 1000) > 5 * 60 * 1000) return false;
+
+  const parts: string[] = [];
+  if (input.dataId) parts.push(`id:${input.dataId.toLowerCase()}`);
+  if (input.requestId) parts.push(`request-id:${input.requestId}`);
+  parts.push(`ts:${timestamp}`);
+  const manifest = `${parts.join(";")};`;
+  const expectedHash = createHmac("sha256", secret).update(manifest).digest("hex");
+  const expectedBuffer = Buffer.from(expectedHash, "hex");
+  const receivedBuffer = Buffer.from(receivedHash, "hex");
   return expectedBuffer.length === receivedBuffer.length && timingSafeEqual(expectedBuffer, receivedBuffer);
+}
+
+export function isMercadoPagoOrderPaid(order: MercadoPagoOrder, expectedAmountCents: number) {
+  if (order.status !== "processed" || order.status_detail !== "accredited") return false;
+  const payments = order.transactions?.payments;
+  if (!payments?.length) return false;
+  const expectedAmount = formatAmount(expectedAmountCents);
+  return payments.length === 1 &&
+    payments[0].status === "processed" &&
+    payments[0].status_detail === "accredited" &&
+    payments[0].amount === expectedAmount;
+}
+
+export function isMercadoPagoOrderTerminalFailure(order: MercadoPagoOrder) {
+  return ["canceled", "cancelled", "expired", "failed", "rejected"].includes(order.status ?? "");
 }

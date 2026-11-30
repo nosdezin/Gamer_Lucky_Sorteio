@@ -1,64 +1,116 @@
-import { createHmac } from "node:crypto";
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/payments/webhook/route";
 import { db } from "@/lib/db";
+import { getMercadoPagoOrder, isMercadoPagoOrderPaid, verifyMercadoPagoWebhook } from "@/lib/payments";
 
 jest.mock("@/lib/db", () => ({ db: { $transaction: jest.fn() } }));
+jest.mock("@/lib/payments", () => ({
+  getMercadoPagoOrder: jest.fn(),
+  isMercadoPagoOrderPaid: jest.fn(),
+  isMercadoPagoOrderTerminalFailure: jest.fn(),
+  verifyMercadoPagoWebhook: jest.fn(),
+}));
 
-describe("AbacatePay batch payment webhook", () => {
-  const originalEnv = process.env;
+describe("Mercado Pago Orders webhook", () => {
   const mockedDb = db as unknown as { $transaction: jest.Mock };
 
   beforeEach(() => {
     jest.clearAllMocks();
-    process.env = {
-      ...originalEnv,
-      ABACATEPAY_WEBHOOK_SECRET: "webhook-secret-for-tests",
-      ABACATEPAY_WEBHOOK_PUBLIC_KEY: "test-signing-key",
-    };
+    jest.mocked(verifyMercadoPagoWebhook).mockReturnValue(true);
+    jest.mocked(isMercadoPagoOrderPaid).mockReturnValue(true);
   });
 
-  afterEach(() => {
-    process.env = originalEnv;
-  });
-
-  it("confirms every entry connected to one payment when the trusted webhook completes", async () => {
-    const rawBody = JSON.stringify({
-      event: "transparent.completed",
-      data: { transparent: { externalId: "payment-1" } },
+  function makeRequest() {
+    return new NextRequest("https://example.test/api/payments/webhook?type=order&data.id=mp-order-1", {
+      method: "POST",
+      headers: { "x-signature": "ts=123,v1=signature", "x-request-id": "request-1" },
+      body: JSON.stringify({ action: "order.updated" }),
     });
-    const signature = createHmac("sha256", "test-signing-key").update(rawBody).digest("base64");
+  }
+
+  it("verifies the order with Mercado Pago and confirms the complete entry batch", async () => {
+    jest.mocked(getMercadoPagoOrder).mockResolvedValue({
+      id: "mp-order-1",
+      external_reference: "payment-1",
+      total_amount: "5.00",
+      status: "processed",
+      status_detail: "accredited",
+    });
     const paymentUpdate = jest.fn();
     const entryUpdateMany = jest.fn();
     const transaction = {
       payment: {
         findUnique: jest.fn().mockResolvedValue({
           id: "payment-1",
+          amountCents: 500,
+          providerId: "mp-order-1",
           status: "PENDING",
-          entries: [{ id: "entry-1" }, { id: "entry-2" }, { id: "entry-3" }],
+          entries: [{ id: "entry-1" }, { id: "entry-2" }],
           entry: null,
         }),
         update: paymentUpdate,
       },
-      entry: { updateMany: entryUpdateMany },
+      entry: { updateMany: entryUpdateMany, deleteMany: jest.fn() },
     };
     mockedDb.$transaction.mockImplementation(async (callback) => callback(transaction));
-    const request = new NextRequest("http://localhost/api/payments/webhook", {
-      method: "POST",
-      headers: {
-        "x-webhook-secret": "webhook-secret-for-tests",
-        "x-webhook-signature": signature,
-      },
-      body: rawBody,
-    });
 
-    const response = await POST(request);
+    const response = await POST(makeRequest());
 
     expect(response.status).toBe(200);
-    expect(paymentUpdate).toHaveBeenCalledWith({ where: { id: "payment-1" }, data: { status: "PAID" } });
+    expect(getMercadoPagoOrder).toHaveBeenCalledWith("mp-order-1");
+    expect(verifyMercadoPagoWebhook).toHaveBeenCalledWith({
+      signature: "ts=123,v1=signature",
+      requestId: "request-1",
+      dataId: "mp-order-1",
+    });
+    expect(paymentUpdate).toHaveBeenCalledWith({
+      where: { id: "payment-1" },
+      data: { status: "PAID", providerId: "mp-order-1" },
+    });
     expect(entryUpdateMany).toHaveBeenCalledWith({
-      where: { id: { in: ["entry-1", "entry-2", "entry-3"] } },
+      where: { id: { in: ["entry-1", "entry-2"] } },
       data: { status: "PAID" },
     });
+  });
+
+  it("does not settle a payment when the confirmed Order amount differs", async () => {
+    jest.mocked(getMercadoPagoOrder).mockResolvedValue({
+      id: "mp-order-1",
+      external_reference: "payment-1",
+      total_amount: "4.99",
+      status: "processed",
+      status_detail: "accredited",
+    });
+    const paymentUpdate = jest.fn();
+    const transaction = {
+      payment: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: "payment-1",
+          amountCents: 500,
+          providerId: "mp-order-1",
+          status: "PENDING",
+          entries: [{ id: "entry-1" }],
+          entry: null,
+        }),
+        update: paymentUpdate,
+      },
+      entry: { updateMany: jest.fn(), deleteMany: jest.fn() },
+    };
+    mockedDb.$transaction.mockImplementation(async (callback) => callback(transaction));
+
+    const response = await POST(makeRequest());
+
+    expect(response.status).toBe(200);
+    expect(paymentUpdate).not.toHaveBeenCalled();
+    expect(transaction.entry.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("rejects notifications with an invalid signature without querying the provider", async () => {
+    jest.mocked(verifyMercadoPagoWebhook).mockReturnValue(false);
+
+    const response = await POST(makeRequest());
+
+    expect(response.status).toBe(401);
+    expect(getMercadoPagoOrder).not.toHaveBeenCalled();
   });
 });

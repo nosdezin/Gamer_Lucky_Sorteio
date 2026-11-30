@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { errorResponse } from "@/lib/http";
 import { db } from "@/lib/db";
-import { createAbacatePayCharge, isAbacatePayConfigured } from "@/lib/payments";
+import { createMercadoPagoPixOrder, isMercadoPagoConfigured } from "@/lib/payments";
 import { entrySchema } from "@/lib/validation";
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -25,8 +25,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (raffle.priceCents > 0 && requestedAmountCents < 100) {
       return NextResponse.json({ error: "O valor total precisa ser de pelo menos R$ 1,00 para gerar um Pix." }, { status: 400 });
     }
-    if (raffle.priceCents > 0 && !isAbacatePayConfigured()) {
-      return NextResponse.json({ error: "Pagamento indisponível: AbacatePay não está configurado. Nenhum número foi reservado." }, { status: 503 });
+    if (raffle.priceCents > 0 && !isMercadoPagoConfigured()) {
+      return NextResponse.json({ error: "Pagamento indisponível: Mercado Pago não está configurado. Nenhum número foi reservado." }, { status: 503 });
     }
 
     const reservation = await db.$transaction(async (transaction) => {
@@ -54,22 +54,25 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const paymentId = reservation.paymentId;
     if (!paymentId) return NextResponse.json({ numbers }, { status: 201 });
     try {
-      const charge = await createAbacatePayCharge({
+      const charge = await createMercadoPagoPixOrder({
         paymentId,
         amountCents: reservation.amountCents,
         description: `${reservation.raffleTitle} - números ${numbers.join(", ")}`,
+        payerEmail: user.email,
       });
       await db.payment.update({ where: { id: paymentId }, data: charge });
     } catch (error) {
-      await db.$transaction(async (transaction) => {
-        await transaction.entry.deleteMany({ where: { paymentId } });
-        await transaction.payment.delete({ where: { id: paymentId } });
-      });
       if (error instanceof Error && error.message === "PAGAMENTO_INDISPONIVEL") {
-        return NextResponse.json({ error: "Pagamento indisponível: configure o AbacatePay antes de participar." }, { status: 503 });
+        return NextResponse.json({ error: "Pagamento indisponível: configure o Mercado Pago antes de participar.", paymentId }, { status: 503 });
       }
-      console.error("AbacatePay charge failed", error);
-      return NextResponse.json({ error: "Não foi possível gerar o pagamento. Nenhum número foi reservado." }, { status: 502 });
+      console.error("Mercado Pago order creation failed.", {
+        paymentId,
+        error: error instanceof Error ? error.message : "unknown",
+      });
+      return NextResponse.json({
+        error: "Não foi possível gerar o Pix agora. Seus números continuam reservados enquanto tenta novamente.",
+        paymentId,
+      }, { status: 502 });
     }
     return NextResponse.json({ numbers, paymentId }, { status: 201 });
   } catch (error) {

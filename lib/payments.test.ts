@@ -1,23 +1,107 @@
 import { createHmac } from "node:crypto";
-import { verifyAbacatePayWebhook } from "@/lib/payments";
+import {
+  createMercadoPagoPixOrder,
+  isMercadoPagoOrderPaid,
+  verifyMercadoPagoWebhook,
+} from "@/lib/payments";
 
-describe("AbacatePay webhook signature", () => {
-  const originalSecret = process.env.ABACATEPAY_WEBHOOK_SECRET;
-  const originalPublicKey = process.env.ABACATEPAY_WEBHOOK_PUBLIC_KEY;
+describe("Mercado Pago Pix Order creation", () => {
+  const originalAccessToken = process.env.MP_ACCESS_TOKEN;
+  const originalWebhookSecret = process.env.MP_WEBHOOK_SECRET;
+
   afterEach(() => {
-    if (originalSecret === undefined) delete process.env.ABACATEPAY_WEBHOOK_SECRET;
-    else process.env.ABACATEPAY_WEBHOOK_SECRET = originalSecret;
-    if (originalPublicKey === undefined) delete process.env.ABACATEPAY_WEBHOOK_PUBLIC_KEY;
-    else process.env.ABACATEPAY_WEBHOOK_PUBLIC_KEY = originalPublicKey;
+    jest.restoreAllMocks();
+    if (originalAccessToken === undefined) delete process.env.MP_ACCESS_TOKEN;
+    else process.env.MP_ACCESS_TOKEN = originalAccessToken;
+    if (originalWebhookSecret === undefined) delete process.env.MP_WEBHOOK_SECRET;
+    else process.env.MP_WEBHOOK_SECRET = originalWebhookSecret;
   });
-  it("accepts matching secret and base64 SHA-256 HMAC", () => {
-    const body = '{"reference_id":"payment-1","status":"paid"}';
-    process.env.ABACATEPAY_WEBHOOK_SECRET = "test-webhook-secret-with-at-least-32-chars";
-    process.env.ABACATEPAY_WEBHOOK_PUBLIC_KEY = "abacate-public-signing-key";
-    const signature = createHmac("sha256", process.env.ABACATEPAY_WEBHOOK_PUBLIC_KEY).update(body).digest("base64");
-    expect(verifyAbacatePayWebhook(body, process.env.ABACATEPAY_WEBHOOK_SECRET, signature)).toBe(true);
-    expect(verifyAbacatePayWebhook(`${body} `, process.env.ABACATEPAY_WEBHOOK_SECRET, signature)).toBe(false);
-    expect(verifyAbacatePayWebhook(body, "wrong-secret", signature)).toBe(false);
-    expect(verifyAbacatePayWebhook(body, process.env.ABACATEPAY_WEBHOOK_SECRET, null)).toBe(false);
+
+  it("creates an idempotent server-priced Pix order and extracts the QR details", async () => {
+    process.env.MP_ACCESS_TOKEN = "test-access-token";
+    process.env.MP_WEBHOOK_SECRET = "test-webhook-secret";
+    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      id: "mp-order-123",
+      transactions: {
+        payments: [{
+          payment_method: {
+            qr_code: "pix-copy-paste",
+            qr_code_base64: "cXItY29kZQ==",
+          },
+        }],
+      },
+    }), { status: 201 }));
+
+    const result = await createMercadoPagoPixOrder({
+      paymentId: "local-payment-123",
+      amountCents: 1250,
+      description: "Game giveaway - números 1, 2",
+      payerEmail: "player@example.com",
+    });
+
+    expect(result).toEqual({
+      providerId: "mp-order-123",
+      pixPayload: "pix-copy-paste",
+      qrCodeDataUrl: "data:image/png;base64,cXItY29kZQ==",
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://api.mercadopago.com/v1/orders",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({
+          Authorization: "Bearer test-access-token",
+          "X-Idempotency-Key": expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+        }),
+        body: expect.stringContaining('"total_amount":"12.50"'),
+      }),
+    );
+    const requestBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(requestBody.transactions.payments[0].payment_method).toEqual({ id: "pix", type: "bank_transfer" });
+    expect(requestBody.payer.email).toBe("player@example.com");
+  });
+});
+
+describe("Mercado Pago webhook signature", () => {
+  it("verifies the documented HMAC manifest and rejects altered or stale signatures", () => {
+    const secret = "test-webhook-secret";
+    const now = 1_700_000_000_000;
+    const timestamp = String(Math.floor(now / 1000));
+    const manifest = `id:order-123;request-id:req-123;ts:${timestamp};`;
+    const signature = createHmac("sha256", secret).update(manifest).digest("hex");
+    const input = {
+      signature: `ts=${timestamp},v1=${signature}`,
+      requestId: "req-123",
+      dataId: "ORDER-123",
+      secret,
+      now,
+    };
+
+    expect(verifyMercadoPagoWebhook(input)).toBe(true);
+    expect(verifyMercadoPagoWebhook({ ...input, requestId: "other-request" })).toBe(false);
+    expect(verifyMercadoPagoWebhook({ ...input, now: now + 6 * 60 * 1000 })).toBe(false);
+    expect(verifyMercadoPagoWebhook({ ...input, signature: `ts=${timestamp},v1=invalid` })).toBe(false);
+  });
+});
+
+describe("Mercado Pago Order state", () => {
+  it("accepts only an accredited processed Pix transaction with the expected total", () => {
+    const order = {
+      id: "order-123",
+      status: "processed",
+      status_detail: "accredited",
+      transactions: {
+        payments: [{
+          amount: "12.50",
+          status: "processed",
+          status_detail: "accredited",
+        }],
+      },
+    };
+    expect(isMercadoPagoOrderPaid(order, 1250)).toBe(true);
+    expect(isMercadoPagoOrderPaid(order, 1249)).toBe(false);
+    expect(isMercadoPagoOrderPaid({
+      ...order,
+      transactions: { payments: [{ ...order.transactions.payments[0], status: "pending" }] },
+    }, 1250)).toBe(false);
   });
 });

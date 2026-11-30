@@ -62,7 +62,7 @@ Recomendação para fotos de sorteio: 2000 × 900 px, proporção 20:9, WebP ou 
 
    Não crie políticas de escrita para `anon`/`authenticated`. O backend acessa ambos os buckets com a service-role key. O bucket público permite leitura pública das imagens de sorteio; o bucket de avatares não deve ser marcado como público. A rota da aplicação autentica o dono do avatar antes de lê-lo.
 4. Gere o cliente e aplique a migration incluída: `npm run db:supabase:generate && npm run db:supabase:migrate`. Isso cria as tabelas, índices, relacionamentos e habilita RLS nas tabelas do app.
-5. Configure `AUTH_SECRET` (32+ caracteres aleatórios) e, se necessário, as variáveis AbacatePay descritas abaixo no ambiente do servidor. Não envie nenhuma chave privada pelo chat.
+5. Configure `AUTH_SECRET` (32+ caracteres aleatórios) e as variáveis do Mercado Pago descritas abaixo no ambiente do servidor. Não envie nenhuma chave privada pelo chat.
 
 **RLS:** sim, RLS deve estar habilitado nas tabelas do banco. A migration SQL já executa `ENABLE ROW LEVEL SECURITY` para `User`, `Raffle`, `Entry`, `Payment` e `ImageAsset`, e cria políticas que negam operações aos papéis `anon` e `authenticated`. Não é necessário habilitar manualmente novamente no painel. O Prisma acessa o Postgres pelo servidor com a conexão de banco configurada; não use a chave `anon` para operações do app. Não ative `FORCE ROW LEVEL SECURITY` no usuário proprietário do banco, pois as rotas do servidor precisam operar nas tabelas.
 
@@ -81,19 +81,20 @@ Recomendação para fotos de sorteio: 2000 × 900 px, proporção 20:9, WebP ou 
 
 Uma cobrança nova contém várias participações pelo `Entry.paymentId`; a cobrança PIX única é pelo total e o webhook confirma o lote inteiro. `Payment.entryId` legado é mantido para pagamentos já existentes.
 
-## AbacatePay
+## Mercado Pago — Checkout Transparente (Orders API)
 
-Crie uma chave API v2 no modo teste (`abc_dev_...`) ou produção (`abc_prod_...`) com a permissão `TRANSPARENT:CREATE`. Configure no servidor:
+A integração cria Orders Pix no servidor usando a [API Orders](https://www.mercadopago.com.br/developers/pt/reference/online-payments/checkout-api/create-order/post) (`POST /v1/orders`) e consulta a Order (`GET /v1/orders/{id}`). Configure no ambiente privado do servidor:
 
-- `ABACATEPAY_API_TOKEN`
-- `ABACATEPAY_WEBHOOK_SECRET`
-- `ABACATEPAY_WEBHOOK_PUBLIC_KEY`
+- `MP_ACCESS_TOKEN`: access token de teste para desenvolvimento ou access token de produção para o ambiente publicado.
+- `MP_WEBHOOK_SECRET`: chave secreta de assinatura configurada para as notificações de Orders no painel do Mercado Pago. Ela é usada para validar o cabeçalho `x-signature`; não é o access token.
 
-O backend chama `POST https://api.abacatepay.com/v2/transparents/create` com `method: "PIX"`, `amount` em centavos, `externalId` igual ao ID interno do `Payment`, descrição e `expiresIn: 3600`. O valor mínimo é R$ 1,00. A resposta usa `id`, `brCode` e `brCodeBase64`.
+Para testar, use credenciais de teste e um comprador de teste seguindo o [guia de credenciais](https://www.mercadopago.com.br/developers/pt/docs/your-integrations/credentials). Para produção, troque pelo access token de produção e configure a URL pública HTTPS correspondente. Não use `NEXT_PUBLIC_` nestas variáveis.
 
-No dashboard da AbacatePay, crie um webhook v2 HTTPS público em `/api/payments/webhook`, com secret de 32+ caracteres. Selecione `transparent.completed` e `transparent.refunded`. Configure o secret no mesmo ambiente da chave.
+No painel do Mercado Pago, configure uma notificação Webhooks para **Orders** apontando para `https://SEU_DOMINIO/api/payments/webhook`; selecione os eventos de Orders disponíveis no painel e copie a chave secreta de assinatura para `MP_WEBHOOK_SECRET`. Em ambiente local, use um túnel HTTPS para receber notificações. A notificação apenas inicia a verificação: o servidor valida `x-signature` conforme a [documentação de notificações Orders](https://www.mercadopago.com.br/developers/pt/docs/checkout-api-orders/notifications) e consulta a Order à API autenticada antes de liquidar. O navegador e URLs de retorno nunca confirmam pagamento.
 
-O endpoint valida `X-Webhook-Secret` em tempo constante e `X-Webhook-Signature` como HMAC-SHA256 base64 da chave pública da AbacatePay sobre o corpo bruto. Somente `transparent.completed` confirma o pagamento e a participação; `transparent.refunded`, `transparent.disputed` e `transparent.lost` não confirmam. O status não é definido pelo navegador nem pelo retorno do cliente.
+O preço total é calculado no servidor e a chave idempotente por pagamento permite retry sem criar cobranças distintas. Uma Order Pix cobre todos os números selecionados; os números só passam a pagos depois da confirmação `processed`/`accredited` e da validação de referência e valor. Falha de comunicação mantém a reserva e permite tentar novamente na mesma página, usando a mesma Order idempotente; cobranças pendentes não são liberadas automaticamente. A expiração/recusa confirmada pelo Mercado Pago encerra a cobrança e libera os números.
+
+**Meios disponíveis:** Pix com QR Code e código copia-e-cola. Cartões ainda não estão implementados; exigem tokenização no navegador por MercadoPago.js/Brick ou Core Methods. Dados brutos de cartão não devem ser enviados ao backend. Configure ambos os segredos acima antes de habilitar cobranças; sem configuração, a API retorna indisponibilidade sem simular pagamento.
 
 ## Comandos
 

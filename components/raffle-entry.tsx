@@ -24,6 +24,10 @@ export function RaffleEntry({ raffleId, entryLimit, priceCents, reservedNumbers 
         body: JSON.stringify({ numbers: selectedNumbers }),
       });
       const result = await response.json();
+      if (!response.ok && result.paymentId) {
+        router.push(`/payment/${result.paymentId}`);
+        return;
+      }
       if (!response.ok) throw new Error(result.error);
       if (result.paymentId) router.push(`/payment/${result.paymentId}`);
       else router.refresh();
