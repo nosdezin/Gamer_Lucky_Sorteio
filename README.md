@@ -51,7 +51,7 @@ Recomendação para fotos de sorteio: 2000 × 900 px, proporção 20:9, WebP ou 
 
 ## Configuração Supabase
 
-1. Crie um projeto e escolha uma senha forte para o banco. Em **Project Settings → Database → Connection string**, copie as URLs PostgreSQL. Configure `DIRECT_URL` com a conexão direta (porta `5432`) e `DATABASE_URL` com a connection string do pooler (porta `6543`, modo *Transaction*). Substitua os placeholders e faça URL-encode de caracteres especiais da senha.
+1. Crie um projeto e escolha uma senha forte para o banco. Em **Project Settings → Database → Connect**, copie a URL **Transaction pooler** (porta `6543`) para `DATABASE_URL` e acrescente `?pgbouncer=true` se ainda não houver parâmetros. Essa é a conexão usada pela aplicação serverless. Para `DIRECT_URL`, prefira a URL **Direct connection** (porta `5432`); se a Vercel não alcançar o host direto por restrições de rede/IPv6, use a URL **Session pooler** (porta `5432`) apenas para executar migrations manualmente, uma de cada vez. Faça URL-encode dos caracteres especiais da senha.
 2. Em **Project Settings → API**, copie a **Project URL** para `SUPABASE_URL` e a chave **service_role** para `SUPABASE_SERVICE_ROLE_KEY`. A service-role key ignora políticas RLS; mantenha-a exclusivamente no servidor, nunca use `NEXT_PUBLIC_` e nunca a compartilhe ou comite. `SUPABASE_ANON_KEY` não é necessária pelo fluxo atual.
 3. Configure buckets em **Storage → New bucket**:
 
@@ -61,7 +61,17 @@ Recomendação para fotos de sorteio: 2000 × 900 px, proporção 20:9, WebP ou 
    | `gamer-lucky-raffle-images` | público | 5 MB | `image/jpeg`, `image/png`, `image/webp` |
 
    Não crie políticas de escrita para `anon`/`authenticated`. O backend acessa ambos os buckets com a service-role key. O bucket público permite leitura pública das imagens de sorteio; o bucket de avatares não deve ser marcado como público. A rota da aplicação autentica o dono do avatar antes de lê-lo.
-4. Gere o cliente e aplique a migration incluída: `npm run db:supabase:generate && npm run db:supabase:migrate`. Isso cria as tabelas, índices, relacionamentos e habilita RLS nas tabelas do app.
+4. As migrations ficam versionadas em `prisma/migrations`. Em um banco novo, configure `DATABASE_URL` e `DIRECT_URL` no ambiente local/CI e execute **uma vez, antes de usar a aplicação**: `npm run db:supabase:migrate`. O comando usa `DIRECT_URL` e aplica migrations pendentes; não execute em paralelo com outro deploy/migration. `npm run db:supabase:generate` apenas gera o cliente e não acessa o banco.
+
+   Se o banco já foi criado anteriormente com `prisma db push`, não rode `migrate deploy` às cegas: primeiro faça backup e confira `_prisma_migrations` e se o schema existente corresponde exatamente ao estado final das migrations. Só se o schema final já estiver completo e validado, faça baseline em cada migration sem modificar tabelas:
+
+   ```sh
+   npx prisma migrate resolve --schema prisma/schema.supabase.prisma --applied 20261128000000_gamer_lucky
+   npx prisma migrate resolve --schema prisma/schema.supabase.prisma --applied 20261129000000_account_recovery_and_payment_groups
+   npx prisma migrate resolve --schema prisma/schema.supabase.prisma --applied 20261130000000_payment_owner
+   ```
+
+   Não use esses comandos para contornar divergências. Se o schema não corresponder, reconcilie-o com backup e revisão das migrations antes de continuar.
 5. Configure `AUTH_SECRET` (32+ caracteres aleatórios) e as variáveis do Mercado Pago descritas abaixo no ambiente do servidor. Não envie nenhuma chave privada pelo chat.
 
 **RLS:** sim, RLS deve estar habilitado nas tabelas do banco. A migration SQL já executa `ENABLE ROW LEVEL SECURITY` para `User`, `Raffle`, `Entry`, `Payment` e `ImageAsset`, e cria políticas que negam operações aos papéis `anon` e `authenticated`. Não é necessário habilitar manualmente novamente no painel. O Prisma acessa o Postgres pelo servidor com a conexão de banco configurada; não use a chave `anon` para operações do app. Não ative `FORCE ROW LEVEL SECURITY` no usuário proprietário do banco, pois as rotas do servidor precisam operar nas tabelas.
@@ -92,7 +102,19 @@ Não use `NEXT_PUBLIC_` nestas variáveis. A documentação atual de [Criar Orde
 
 ### Configuração na Vercel
 
-O arquivo `.env` local não configura as variáveis do deployment da Vercel. No projeto Vercel, abra **Settings → Environment Variables** e adicione, com estes nomes exatos, `MP_ACCESS_TOKEN` (Access Token do Mercado Pago) e `MP_WEBHOOK_SECRET` (segredo de assinatura do webhook de Orders). Não use prefixo `NEXT_PUBLIC_`. Não copie os valores para logs, issues ou chats.
+O arquivo `.env` local não configura as variáveis do deployment da Vercel. Configure os valores abaixo em **Project → Settings → Environment Variables**, para **Production** e também **Preview** se usar previews:
+
+1. `DATABASE_URL`: URL **Transaction pooler**, host `...pooler.supabase.com`, porta `6543`, banco `postgres`, com `?pgbouncer=true`.
+2. `DIRECT_URL`: URL **Direct connection**, host `db.<project-ref>.supabase.co`, porta `5432`. Se essa conexão não estiver disponível para seu ambiente, use a URL **Session pooler** da tela **Connect**, porta `5432`; migrations usam apenas uma conexão durante a execução.
+3. Faça URL-encode de caracteres especiais na senha antes de colocá-la na URL. Não compartilhe nem registre essas URLs, pois contêm a senha.
+
+O erro `EMAXCONNSESSION` significa que o Session Pooler esgotou seu limite de clientes de sessão (15 no erro reportado). A build antiga executava `prisma db push` a cada deploy usando esse pooler em `:5432`, causando conexões de schema concorrentes/acumuladas. Isso é limite/configuração do pooler Supabase, não erro do schema Prisma. O build não deve alterar o banco.
+
+O repositório define `vercel.json` com o Build Command `npm run build:supabase`. Ele gera o Prisma Client para PostgreSQL e executa `next build`, sem `db push`, `migrate deploy` nem conexão ao banco. Em **Settings → Build and Deployment**, remova o Build Command personalizado antigo (`npm run db:supabase:generate && npm run db:supabase:push && next build`) ou substitua por `npm run build:supabase`; o `vercel.json` no deploy também fixa esse comando. Após publicar a alteração, faça um novo deploy e confirme nos logs que o build não executa `prisma db push`.
+
+Para uma migration planejada: garanta que não há outra migration/deploy de schema em andamento e execute uma única vez `npm run db:supabase:migrate` em ambiente controlado com `DIRECT_URL` configurada. Depois faça o deploy normal. Não execute migrations em paralelo e não use `db:supabase:push` no banco de produção. A alteração das URLs não precisa aumentar o pool para resolver a falha no build; para runtime, use o Transaction Pooler em `DATABASE_URL`.
+
+No projeto Vercel, abra **Settings → Environment Variables** e também configure `MP_ACCESS_TOKEN` (Access Token do Mercado Pago) e `MP_WEBHOOK_SECRET` (segredo de assinatura do webhook de Orders). Não use prefixo `NEXT_PUBLIC_`. Não copie valores secretos para logs, issues ou chats.
 
 Marque **Production** para o domínio `gamerlucky.vercel.app`. Marque também **Preview** se for testar deploys de branches/URLs Preview; as variáveis são separadas por ambiente. Salve e faça **Redeploy** de um deployment de Production após adicionar ou alterar as variáveis: deployments existentes não recebem alterações retroativamente. Se continuar dando erro, confira o JSON do 503: `missingEnvironmentVariables` lista somente os nomes ausentes/vazios, nunca os valores. Se a lista estiver vazia, verifique se a requisição está chegando ao deployment mais recente e se as variáveis estão aplicadas ao ambiente que serve aquele domínio.
 
@@ -116,8 +138,9 @@ Se, em vez disso, o status 401 aparece em **Webhooks/Notificações do Mercado P
 
 - `npm test` — testes Jest focados.
 - `npm run lint` — ESLint.
-- `npm run build` — Prisma SQLite, lint e build Next.js.
+- `npm run build` — gera o cliente SQLite local e executa o build Next.js, sem conexão ao banco.
+- `npm run build:supabase` — gera o cliente PostgreSQL e executa o build Next.js, sem alterar/conectar ao banco; usado pela Vercel via `vercel.json`.
 - `npm run db:push` — schema SQLite.
 - `npm run db:supabase:generate` — gera Prisma para PostgreSQL/Supabase.
-- `npm run db:supabase:push` — sincroniza o schema Supabase.
-- `npm run db:supabase:migrate` — aplica migrations Supabase.
+- `npm run db:supabase:migrate` — aplica migrations Supabase pendentes; execute manualmente uma vez por mudança de schema, nunca em builds concorrentes.
+- `npm run db:supabase:push` — sincroniza diretamente o schema (uso apenas em banco descartável/desenvolvimento; nunca em produção ou durante deploy).

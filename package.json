@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "prisma generate && next build",
+    "build:supabase": "npm run db:supabase:generate && next build",
     "start": "next start",
     "lint": "eslint .",
     "test": "jest --runInBand",
