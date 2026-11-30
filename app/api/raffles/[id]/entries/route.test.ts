@@ -2,7 +2,11 @@ import { NextRequest } from "next/server";
 import { POST } from "@/app/api/raffles/[id]/entries/route";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { createMercadoPagoPixOrder, getMercadoPagoReadiness, isMercadoPagoConfigured } from "@/lib/payments";
+import {
+  createMercadoPagoPixOrder,
+  getMercadoPagoReadiness,
+  isMercadoPagoConfigured,
+} from "@/lib/payments";
 import { Prisma } from "@prisma/client";
 
 jest.mock("@/lib/auth", () => ({ requireUser: jest.fn() }));
@@ -10,11 +14,12 @@ jest.mock("@/lib/db", () => ({
   db: {
     raffle: { findUnique: jest.fn() },
     user: { findUnique: jest.fn() },
-    payment: { update: jest.fn() },
+    payment: { update: jest.fn(), updateMany: jest.fn() },
     $transaction: jest.fn(),
   },
 }));
 jest.mock("@/lib/payments", () => ({
+  cancelMercadoPagoOrder: jest.fn(),
   createMercadoPagoPixOrder: jest.fn(),
   getMercadoPagoReadiness: jest.fn(),
   isMercadoPagoConfigured: jest.fn(),
@@ -23,7 +28,7 @@ jest.mock("@/lib/payments", () => ({
 const mockedDb = db as unknown as {
   raffle: { findUnique: jest.Mock };
   user: { findUnique: jest.Mock };
-  payment: { update: jest.Mock };
+  payment: { update: jest.Mock; updateMany: jest.Mock };
   $transaction: jest.Mock;
 };
 
@@ -70,7 +75,7 @@ describe("POST /api/raffles/[id]/entries", () => {
       pixPayload: "pix-copy-paste",
       qrCodeDataUrl: "data:image/png;base64,abc",
     });
-    mockedDb.payment.update.mockResolvedValue({});
+    mockedDb.payment.updateMany.mockResolvedValue({ count: 1 });
 
     const response = await POST(request({ numbers: [8, 3], amountCents: 1 }), { params: Promise.resolve({ id: "raffle-id" }) });
     const body = await response.json();
@@ -78,7 +83,7 @@ describe("POST /api/raffles/[id]/entries", () => {
     expect(response.status).toBe(201);
     expect(body.numbers).toEqual([3, 8]);
     expect(body.paymentId).toBe("payment-id");
-    expect(transaction.payment.create).toHaveBeenCalledWith({ data: { amountCents: 500 } });
+    expect(transaction.payment.create).toHaveBeenCalledWith({ data: { amountCents: 500, userId: "player-id" } });
     expect(transaction.entry.createMany).toHaveBeenCalledWith({
       data: [
         { raffleId: "raffle-id", userId: "player-id", number: 3, paymentId: "payment-id", status: "PENDING" },
@@ -91,6 +96,10 @@ describe("POST /api/raffles/[id]/entries", () => {
       description: "Game giveaway - números 3, 8",
       payerEmail: "player@example.com",
     }));
+    expect(mockedDb.payment.updateMany).toHaveBeenCalledWith({
+      where: { id: "payment-id", status: "PENDING" },
+      data: expect.objectContaining({ providerId: "provider-id" }),
+    });
   });
 
   it("keeps a legacy single-number request compatible and retains reservations after an ambiguous provider failure", async () => {

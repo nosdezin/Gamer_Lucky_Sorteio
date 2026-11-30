@@ -1,7 +1,10 @@
 import { createHmac } from "node:crypto";
 import {
+  cancelMercadoPagoOrder,
   createMercadoPagoPixOrder,
+  getMercadoPagoApiReadiness,
   getMercadoPagoReadiness,
+  isMercadoPagoApiConfigured,
   isMercadoPagoOrderPaid,
   verifyMercadoPagoWebhook,
 } from "@/lib/payments";
@@ -60,6 +63,59 @@ describe("Mercado Pago Pix Order creation", () => {
     expect(requestBody.transactions.payments[0].payment_method).toEqual({ id: "pix", type: "bank_transfer" });
     expect(requestBody.payer.email).toBe("player@example.com");
   });
+
+  it("logs safe request metadata for provider 401 responses without logging credentials or PII", async () => {
+    process.env.MP_ACCESS_TOKEN = "private-access-token";
+    process.env.MP_WEBHOOK_SECRET = "private-webhook-secret";
+    const log = jest.spyOn(console, "error").mockImplementation(() => {});
+    jest.spyOn(global, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      error: "invalid_credentials",
+      message: "Unauthorized private-access-token buyer@example.com",
+    }), {
+      status: 401,
+      headers: { "x-request-id": "safe-request-id" },
+    }));
+
+    await expect(createMercadoPagoPixOrder({
+      paymentId: "local-payment-401",
+      amountCents: 500,
+      description: "Test raffle",
+      payerEmail: "buyer@example.com",
+    })).rejects.toThrow("MERCADO_PAGO_PROVIDER_ERROR_401");
+
+    const diagnostics = JSON.stringify(log.mock.calls);
+    expect(diagnostics).toContain("create_order");
+    expect(diagnostics).toContain("401");
+    expect(diagnostics).toContain("invalid_credentials");
+    expect(diagnostics).toContain("safe-request-id");
+    expect(diagnostics).not.toContain("private-access-token");
+    expect(diagnostics).not.toContain("private-webhook-secret");
+    expect(diagnostics).not.toContain("buyer@example.com");
+  });
+
+  it("cancels a provider Order with an idempotency key and server-only authorization", async () => {
+    process.env.MP_ACCESS_TOKEN = "private-access-token";
+    process.env.MP_WEBHOOK_SECRET = "private-webhook-secret";
+    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      id: "mp-order-to-cancel",
+      external_reference: "local-payment-to-cancel",
+      status: "cancelled",
+    }), { status: 200 }));
+
+    const result = await cancelMercadoPagoOrder("mp-order-to-cancel");
+
+    expect(result.status).toBe("cancelled");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://api.mercadopago.com/v1/orders/mp-order-to-cancel/cancel",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({
+          Authorization: "Bearer private-access-token",
+          "X-Idempotency-Key": expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+        }),
+      }),
+    );
+  });
 });
 
 describe("Mercado Pago configuration readiness", () => {
@@ -97,6 +153,18 @@ describe("Mercado Pago configuration readiness", () => {
     expect(getMercadoPagoReadiness()).toEqual({
       ready: false,
       missingEnvironmentVariables: ["MP_ACCESS_TOKEN", "MP_WEBHOOK_SECRET"],
+    });
+  });
+
+  it("allows safe provider cancellation with an access token while keeping payment creation disabled without webhook secret", () => {
+    process.env.MP_ACCESS_TOKEN = "private-access-token";
+    delete process.env.MP_WEBHOOK_SECRET;
+
+    expect(getMercadoPagoApiReadiness()).toEqual({ ready: true, missingEnvironmentVariables: [] });
+    expect(isMercadoPagoApiConfigured()).toBe(true);
+    expect(getMercadoPagoReadiness()).toEqual({
+      ready: false,
+      missingEnvironmentVariables: ["MP_WEBHOOK_SECRET"],
     });
   });
 });

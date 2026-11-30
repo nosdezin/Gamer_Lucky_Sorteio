@@ -3,7 +3,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { errorResponse } from "@/lib/http";
 import { db } from "@/lib/db";
-import { createMercadoPagoPixOrder, getMercadoPagoReadiness, isMercadoPagoConfigured } from "@/lib/payments";
+import {
+  cancelMercadoPagoOrder,
+  createMercadoPagoPixOrder,
+  getMercadoPagoReadiness,
+  isMercadoPagoConfigured,
+} from "@/lib/payments";
 import { entrySchema } from "@/lib/validation";
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -45,7 +50,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         throw new Error("O valor total precisa ser de pelo menos R$ 1,00 para gerar um Pix.");
       }
       const payment = currentRaffle.priceCents > 0
-        ? await transaction.payment.create({ data: { amountCents: currentTotal } })
+        ? await transaction.payment.create({ data: { amountCents: currentTotal, userId: user.id } })
         : null;
       await transaction.entry.createMany({
         data: numbers.map((number) => ({
@@ -68,7 +73,20 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         description: `${reservation.raffleTitle} - números ${numbers.join(", ")}`,
         payerEmail: user.email,
       });
-      await db.payment.update({ where: { id: paymentId }, data: charge });
+      const saved = await db.payment.updateMany({
+        where: { id: paymentId, status: "PENDING" },
+        data: charge,
+      });
+      if (!saved.count) {
+        try {
+          await cancelMercadoPagoOrder(charge.providerId);
+        } catch {
+          console.error("Could not cancel an Order created for an already-cancelled local payment.", {
+            operation: "cancel_orphaned_order",
+          });
+        }
+        return NextResponse.json({ error: "A cobrança foi cancelada durante a geração do Pix." }, { status: 409 });
+      }
     } catch (error) {
       if (error instanceof Error && error.message === "PAGAMENTO_INDISPONIVEL") {
         return NextResponse.json({ error: "Pagamento indisponível: configure o Mercado Pago antes de participar.", paymentId }, { status: 503 });

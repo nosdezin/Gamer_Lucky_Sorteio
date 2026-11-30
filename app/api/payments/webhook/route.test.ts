@@ -16,8 +16,13 @@ describe("Mercado Pago Orders webhook", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.spyOn(console, "warn").mockImplementation(() => {});
     jest.mocked(verifyMercadoPagoWebhook).mockReturnValue(true);
     jest.mocked(isMercadoPagoOrderPaid).mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   function makeRequest() {

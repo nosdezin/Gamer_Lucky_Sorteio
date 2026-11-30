@@ -73,11 +73,11 @@ Recomendação para fotos de sorteio: 2000 × 900 px, proporção 20:9, WebP ou 
 | `User` | `id TEXT PK`, `name TEXT`, `email TEXT UNIQUE`, `passwordHash TEXT`, `role TEXT (USER/ADMIN)`, `instagramHandle TEXT NULL`, `xHandle TEXT NULL`, `profileCompleted BOOLEAN default false`, `avatarUrl TEXT NULL`, `avatarImageId TEXT UNIQUE NULL`, `createdAt TIMESTAMPTZ` |
 | `Raffle` | `id TEXT PK`, `title TEXT`, `description TEXT`, `prize TEXT`, `platform TEXT default STEAM`, `imageUrl TEXT NULL`, `imageAssetId TEXT UNIQUE NULL`, `priceCents INTEGER`, `entryLimit INTEGER`, `status TEXT (OPEN/DRAWN)`, `winnerNumber INTEGER NULL`, `winnerUserId TEXT NULL`, `createdAt TIMESTAMPTZ`, `drawnAt TIMESTAMPTZ NULL` |
 | `Entry` | `id TEXT PK`, `raffleId TEXT FK Raffle`, `userId TEXT FK User`, `paymentId TEXT NULL FK Payment` (lote novo), `number INTEGER`, `status TEXT (PENDING/PAID)`, `createdAt TIMESTAMPTZ`, UNIQUE `(raffleId,number)` |
-| `Payment` | `id TEXT PK`, `entryId TEXT NULL UNIQUE FK Entry` (compatibilidade de cobranças antigas), `amountCents INTEGER` (total do lote), `status TEXT (PENDING/PAID/FAILED)`, `providerId TEXT NULL`, `pixPayload TEXT NULL`, `qrCodeDataUrl TEXT NULL`, `createdAt TIMESTAMPTZ`, `updatedAt TIMESTAMPTZ` |
+| `Payment` | `id TEXT PK`, `userId TEXT NULL FK User` (dono, preservado mesmo quando entrada é liberada), `entryId TEXT NULL UNIQUE FK Entry` (compatibilidade de cobranças antigas), `amountCents INTEGER` (total do lote), `status TEXT (PENDING/PAID/FAILED)`, `providerId TEXT NULL`, `pixPayload TEXT NULL`, `qrCodeDataUrl TEXT NULL`, `createdAt TIMESTAMPTZ`, `updatedAt TIMESTAMPTZ` |
 | `PasswordResetChallenge` | `id TEXT PK`, `email TEXT`, `codeHash TEXT`, `requestIpHash TEXT`, `attemptCount INTEGER DEFAULT 0`, `expiresAt TIMESTAMPTZ`, `consumedAt TIMESTAMPTZ NULL`, `createdAt TIMESTAMPTZ` |
 | `ImageAsset` | `id TEXT PK`, `storagePath TEXT NOT NULL`, `mimeType TEXT NOT NULL`, `createdAt TIMESTAMPTZ` |
 
-Índices: `Entry(userId,status)`, `Entry(raffleId,status)`, `Entry(paymentId)`, `PasswordResetChallenge(email,createdAt)`, `PasswordResetChallenge(requestIpHash,createdAt)`, `User(email)`, UNIQUE `(raffleId,number)`. `User.avatarImageId` e `Raffle.imageAssetId` referenciam `ImageAsset`.
+Índices: `Entry(userId,status)`, `Entry(raffleId,status)`, `Entry(paymentId)`, `Payment(userId)`, `PasswordResetChallenge(email,createdAt)`, `PasswordResetChallenge(requestIpHash,createdAt)`, `User(email)`, UNIQUE `(raffleId,number)`. `User.avatarImageId` e `Raffle.imageAssetId` referenciam `ImageAsset`.
 
 Uma cobrança nova contém várias participações pelo `Entry.paymentId`; a cobrança PIX única é pelo total e o webhook confirma o lote inteiro. `Payment.entryId` legado é mantido para pagamentos já existentes.
 
@@ -85,10 +85,10 @@ Uma cobrança nova contém várias participações pelo `Entry.paymentId`; a cob
 
 A integração cria Orders Pix no servidor usando a [API Orders](https://www.mercadopago.com.br/developers/pt/reference/online-payments/checkout-api/create-order/post) (`POST /v1/orders`) e consulta a Order (`GET /v1/orders/{id}`). Configure no ambiente privado do servidor:
 
-- `MP_ACCESS_TOKEN`: access token de teste para desenvolvimento ou access token de produção para o ambiente publicado.
+- `MP_ACCESS_TOKEN`: Access Token server-side da aplicação Mercado Pago.
 - `MP_WEBHOOK_SECRET`: chave secreta de assinatura configurada para as notificações de Orders no painel do Mercado Pago. Ela é usada para validar o cabeçalho `x-signature`; não é o access token.
 
-Para testar, use credenciais de teste e um comprador de teste seguindo o [guia de credenciais](https://www.mercadopago.com.br/developers/pt/docs/your-integrations/credentials). Para produção, troque pelo access token de produção e configure a URL pública HTTPS correspondente. Não use `NEXT_PUBLIC_` nestas variáveis.
+Não use `NEXT_PUBLIC_` nestas variáveis. A documentação atual de [Criar Order](https://www.mercadopago.com.br/developers/pt/reference/online-payments/checkout-api/create-order/post) informa que a API Orders não aceita credenciais de teste: para testar no Sandbox, use usuários de teste com credenciais de produção; em Production, use as credenciais de produção correspondentes à conta/aplicação do projeto. Evite configurar um access token `TEST-...` para chamadas Orders sem validar a regra atual do Mercado Pago para sua conta/país.
 
 ### Configuração na Vercel
 
@@ -101,6 +101,16 @@ No painel do Mercado Pago, configure uma notificação Webhooks para **Orders** 
 O preço total é calculado no servidor e a chave idempotente por pagamento permite retry sem criar cobranças distintas. Uma Order Pix cobre todos os números selecionados; os números só passam a pagos depois da confirmação `processed`/`accredited` e da validação de referência e valor. Falha de comunicação mantém a reserva e permite tentar novamente na mesma página, usando a mesma Order idempotente; cobranças pendentes não são liberadas automaticamente. A expiração/recusa confirmada pelo Mercado Pago encerra a cobrança e libera os números.
 
 **Meios disponíveis:** Pix com QR Code e código copia-e-cola. Cartões ainda não estão implementados; exigem tokenização no navegador por MercadoPago.js/Brick ou Core Methods. Dados brutos de cartão não devem ser enviados ao backend. Configure ambos os segredos acima antes de habilitar cobranças; sem configuração, a API retorna indisponibilidade sem simular pagamento.
+
+No dashboard do usuário, **Pagar tudo pendente** soma os valores dos números pendentes de todos os sorteios no servidor e cria uma única Order. Se existirem Orders antigas ativas, o servidor tenta cancelá-las antes de consolidar, para evitar vários QR codes válidos para os mesmos números. **Cancelar pagamentos pendentes** só libera números após confirmação do cancelamento remoto; o Mercado Pago só permite cancelar Orders em `created` ou `action_required`. Se o provedor não aceitar o cancelamento (por exemplo, Order processada ou já paga), os números permanecem reservados e o painel informa que é preciso atualizar o status. Sem transação distribuída com o Mercado Pago, falha ao cancelar remotamente nunca libera as entradas localmente.
+
+Depois que o Pix for confirmado por webhook assinado e a Order for consultada/validada no servidor, a página do QR redireciona ao dashboard; não redireciona por retorno do navegador nem antes da confirmação.
+
+### Diagnóstico de HTTP 401
+
+Há dois casos distintos. Se o registro de requisição no Mercado Pago mostra que **a API do Mercado Pago respondeu 401** (operações `create_order`, `get_order` ou `cancel_order`), a chamada chegou ao provedor, mas as credenciais foram recusadas. A documentação de Orders descreve `invalid_credentials`: Access Token incorreto e ausência de suporte a credenciais de teste nesse endpoint. Verifique `MP_ACCESS_TOKEN` no escopo Vercel correto, que seja um Access Token (não Public Key) da aplicação/conta correta e siga a regra de credenciais da API Orders acima. Os logs da função registram operação, endpoint-template, status e códigos de erro allowlisted, sem token, email ou corpo bruto. O erro do checkout ao usuário é genérico.
+
+Se, em vez disso, o status 401 aparece em **Webhooks/Notificações do Mercado Pago** para a URL `.../api/payments/webhook`, foi a aplicação que recusou a assinatura. Veja na Vercel os logs da função `api/payments/webhook`: `webhook_signature_validation` indica se `MP_WEBHOOK_SECRET` não está configurada, se o cabeçalho está ausente, ou se a assinatura está inválida/expirada. Confirme que a chave secreta das notificações daquele ambiente no Mercado Pago corresponde a `MP_WEBHOOK_SECRET` do mesmo ambiente Vercel. Nunca desabilite a validação para contornar o 401. Ao relatar o erro, informe apenas qual URL/operação retornou 401 e o código categorizado dos logs; não envie tokens, secrets, emails, nem o corpo completo do request.
 
 ## Comandos
 

@@ -2,20 +2,25 @@ import { NextRequest } from "next/server";
 import { POST } from "@/app/api/payments/[id]/retry/route";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { createMercadoPagoPixOrder, getMercadoPagoReadiness, isMercadoPagoConfigured } from "@/lib/payments";
+import {
+  createMercadoPagoPixOrder,
+  getMercadoPagoReadiness,
+  isMercadoPagoConfigured,
+} from "@/lib/payments";
 
 jest.mock("@/lib/auth", () => ({ requireUser: jest.fn() }));
 jest.mock("@/lib/db", () => ({
-  db: { payment: { findUnique: jest.fn(), update: jest.fn() } },
+  db: { payment: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() } },
 }));
 jest.mock("@/lib/payments", () => ({
+  cancelMercadoPagoOrder: jest.fn(),
   createMercadoPagoPixOrder: jest.fn(),
   getMercadoPagoReadiness: jest.fn(),
   isMercadoPagoConfigured: jest.fn(),
 }));
 
 describe("POST /api/payments/[id]/retry", () => {
-  const mockedPayment = db.payment as unknown as { findUnique: jest.Mock; update: jest.Mock };
+  const mockedPayment = db.payment as unknown as { findUnique: jest.Mock; update: jest.Mock; updateMany: jest.Mock };
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -39,6 +44,7 @@ describe("POST /api/payments/[id]/retry", () => {
       }],
       entry: null,
     });
+    mockedPayment.updateMany.mockResolvedValue({ count: 1 });
     jest.mocked(createMercadoPagoPixOrder).mockResolvedValue({
       providerId: "mp-order-1",
       pixPayload: "pix-code",
@@ -58,13 +64,13 @@ describe("POST /api/payments/[id]/retry", () => {
       description: "Game giveaway - números 7",
       payerEmail: "player@example.com",
     });
-    expect(mockedPayment.update).toHaveBeenCalledWith({
-      where: { id: "payment-1" },
-      data: {
+    expect(mockedPayment.updateMany).toHaveBeenCalledWith({
+      where: { id: "payment-1", status: "PENDING" },
+      data: expect.objectContaining({
         providerId: "mp-order-1",
         pixPayload: "pix-code",
         qrCodeDataUrl: "data:image/png;base64,abc",
-      },
+      }),
     });
   });
 

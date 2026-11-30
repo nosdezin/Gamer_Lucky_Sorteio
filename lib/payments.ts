@@ -25,6 +25,45 @@ type MercadoPagoOrder = {
 
 const API_URL = "https://api.mercadopago.com/v1/orders";
 
+type MercadoPagoOperation = "create_order" | "get_order" | "cancel_order";
+
+function safeErrorCode(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 64 || !/^[a-zA-Z0-9_.-]+$/.test(value)) return undefined;
+  return value;
+}
+
+async function logMercadoPagoResponseFailure(
+  response: Response,
+  operation: MercadoPagoOperation,
+  endpoint: string,
+) {
+  let responseBody: unknown;
+  try {
+    responseBody = await response.clone().json();
+  } catch {
+    responseBody = null;
+  }
+
+  const body = isRecord(responseBody) ? responseBody : {};
+  const causes = Array.isArray(body.cause) ? body.cause : [];
+  const causeCodes = causes
+    .map((cause) => isRecord(cause) ? safeErrorCode(cause.code) : undefined)
+    .filter((code): code is string => Boolean(code))
+    .slice(0, 5);
+  const requestId = response.headers.get("x-request-id");
+  console.error("Mercado Pago API request failed.", {
+    operation,
+    endpoint,
+    status: response.status,
+    providerRequestId: requestId && /^[a-zA-Z0-9_.-]{1,80}$/.test(requestId) ? requestId : undefined,
+    providerErrorCode: safeErrorCode(body.error),
+    causeCodes,
+    messageCategory: typeof body.message === "string" && /unauthori[sz]ed|invalid credentials/i.test(body.message)
+      ? "invalid_credentials"
+      : undefined,
+  });
+}
+
 export function getMercadoPagoReadiness() {
   const missingEnvironmentVariables = (["MP_ACCESS_TOKEN", "MP_WEBHOOK_SECRET"] as const)
     .filter((name) => !process.env[name]?.trim());
@@ -38,9 +77,21 @@ export function isMercadoPagoConfigured() {
   return getMercadoPagoReadiness().ready;
 }
 
+export function getMercadoPagoApiReadiness() {
+  const missingEnvironmentVariables = process.env.MP_ACCESS_TOKEN?.trim() ? [] : ["MP_ACCESS_TOKEN"];
+  return {
+    ready: missingEnvironmentVariables.length === 0,
+    missingEnvironmentVariables,
+  };
+}
+
+export function isMercadoPagoApiConfigured() {
+  return getMercadoPagoApiReadiness().ready;
+}
+
 function getAccessToken() {
   const token = process.env.MP_ACCESS_TOKEN?.trim();
-  if (!token || !process.env.MP_WEBHOOK_SECRET?.trim()) throw new Error("PAGAMENTO_INDISPONIVEL");
+  if (!token) throw new Error("PAGAMENTO_INDISPONIVEL");
   return token;
 }
 
@@ -48,8 +99,8 @@ function formatAmount(amountCents: number) {
   return (amountCents / 100).toFixed(2);
 }
 
-function getIdempotencyKey(paymentId: string) {
-  const digest = createHash("sha256").update(`gamer-lucky-payment:${paymentId}`).digest("hex").slice(0, 32).split("");
+function getIdempotencyKey(scope: string, identifier: string) {
+  const digest = createHash("sha256").update(`gamer-lucky:${scope}:${identifier}`).digest("hex").slice(0, 32).split("");
   digest[12] = "5";
   digest[16] = ((Number.parseInt(digest[16], 16) & 0x3) | 0x8).toString(16);
   const hex = digest.join("");
@@ -76,7 +127,7 @@ export async function createMercadoPagoPixOrder(input: {
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
-      "X-Idempotency-Key": getIdempotencyKey(input.paymentId),
+      "X-Idempotency-Key": getIdempotencyKey("payment", input.paymentId),
     },
     body: JSON.stringify({
       type: "online",
@@ -96,7 +147,8 @@ export async function createMercadoPagoPixOrder(input: {
     signal: AbortSignal.timeout(15_000),
   });
   if (!response.ok) {
-    throw new Error(`Mercado Pago Orders API retornou HTTP ${response.status}.`);
+    await logMercadoPagoResponseFailure(response, "create_order", "/v1/orders");
+    throw new Error(`MERCADO_PAGO_PROVIDER_ERROR_${response.status}`);
   }
   const data: unknown = await response.json();
   if (!isRecord(data) || typeof data.id !== "string") {
@@ -130,10 +182,40 @@ export async function getMercadoPagoOrder(orderId: string): Promise<MercadoPagoO
     headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
     signal: AbortSignal.timeout(12_000),
   });
-  if (!response.ok) throw new Error(`Mercado Pago Orders API retornou HTTP ${response.status}.`);
+  if (!response.ok) {
+    await logMercadoPagoResponseFailure(response, "get_order", "/v1/orders/{id}");
+    throw new Error(`MERCADO_PAGO_PROVIDER_ERROR_${response.status}`);
+  }
   const data: unknown = await response.json();
   if (!isRecord(data) || typeof data.id !== "string") {
     throw new Error("Resposta inválida ao consultar Order no Mercado Pago.");
+  }
+  return data as MercadoPagoOrder;
+}
+
+export async function cancelMercadoPagoOrder(orderId: string): Promise<MercadoPagoOrder> {
+  const token = getAccessToken();
+  const response = await fetch(`${API_URL}/${encodeURIComponent(orderId)}/cancel`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      "X-Idempotency-Key": getIdempotencyKey("cancel", orderId),
+    },
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!response.ok) {
+    await logMercadoPagoResponseFailure(response, "cancel_order", "/v1/orders/{id}/cancel");
+    if (response.status === 409) {
+      const currentOrder = await getMercadoPagoOrder(orderId);
+      if (["canceled", "cancelled"].includes(currentOrder.status ?? "")) return currentOrder;
+      return currentOrder;
+    }
+    throw new Error(`MERCADO_PAGO_PROVIDER_ERROR_${response.status}`);
+  }
+  const data: unknown = await response.json();
+  if (!isRecord(data) || typeof data.id !== "string") {
+    throw new Error("Resposta inválida ao cancelar Order no Mercado Pago.");
   }
   return data as MercadoPagoOrder;
 }

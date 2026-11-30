@@ -17,11 +17,20 @@ export async function POST(request: NextRequest) {
   const url = new URL(request.url);
   const dataId = url.searchParams.get("data.id");
   const requestId = request.headers.get("x-request-id");
+  const signature = request.headers.get("x-signature");
   if (!verifyMercadoPagoWebhook({
-    signature: request.headers.get("x-signature"),
+    signature,
     requestId,
     dataId,
   })) {
+    console.warn("Mercado Pago webhook authentication failed.", {
+      operation: "webhook_signature_validation",
+      reason: !process.env.MP_WEBHOOK_SECRET?.trim()
+        ? "webhook_secret_not_configured"
+        : !signature
+          ? "signature_header_missing"
+          : "signature_invalid_or_expired",
+    });
     return NextResponse.json({ error: "Assinatura inválida." }, { status: 401 });
   }
 
