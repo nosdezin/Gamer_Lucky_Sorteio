@@ -1,121 +1,123 @@
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/payments/webhook/route";
 import { db } from "@/lib/db";
-import { getMercadoPagoOrder, isMercadoPagoOrderPaid, verifyMercadoPagoWebhook } from "@/lib/payments";
+import { getLivePixAccountId, getLivePixPayment, livePixPaymentMatches, parseLivePixPaymentEvent } from "@/lib/payments";
 
-jest.mock("@/lib/db", () => ({ db: { $transaction: jest.fn() } }));
+jest.mock("@/lib/db", () => ({ db: { payment: { findFirst: jest.fn() }, $transaction: jest.fn() } }));
 jest.mock("@/lib/payments", () => ({
-  getMercadoPagoOrder: jest.fn(),
-  isMercadoPagoOrderPaid: jest.fn(),
-  isMercadoPagoOrderTerminalFailure: jest.fn(),
-  verifyMercadoPagoWebhook: jest.fn(),
+  getLivePixAccountId: jest.fn(),
+  getLivePixPayment: jest.fn(),
+  livePixPaymentMatches: jest.fn(),
+  parseLivePixPaymentEvent: jest.fn(),
 }));
 
-describe("Mercado Pago Orders webhook", () => {
-  const mockedDb = db as unknown as { $transaction: jest.Mock };
+describe("LivePix payment webhook", () => {
+  const mockedDb = db as unknown as { payment: { findFirst: jest.Mock }; $transaction: jest.Mock };
+  const originalClientId = process.env.LIVEPIX_CLIENT_ID;
 
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.spyOn(console, "warn").mockImplementation(() => {});
-    jest.mocked(verifyMercadoPagoWebhook).mockReturnValue(true);
-    jest.mocked(isMercadoPagoOrderPaid).mockReturnValue(true);
+    process.env.LIVEPIX_CLIENT_ID = "app-client-id";
+    jest.mocked(parseLivePixPaymentEvent).mockReturnValue({
+      userId: "livepix-user-id",
+      clientId: "app-client-id",
+      paymentId: "provider-payment-id",
+      reference: "livepix-reference",
+    });
+    jest.mocked(getLivePixAccountId).mockResolvedValue("livepix-user-id");
+    jest.mocked(getLivePixPayment).mockResolvedValue({
+      id: "provider-payment-id",
+      reference: "livepix-reference",
+      amount: 500,
+      currency: "BRL",
+    });
+    jest.mocked(livePixPaymentMatches).mockReturnValue(true);
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
+    if (originalClientId === undefined) delete process.env.LIVEPIX_CLIENT_ID;
+    else process.env.LIVEPIX_CLIENT_ID = originalClientId;
   });
 
-  function makeRequest() {
-    return new NextRequest("https://example.test/api/payments/webhook?type=order&data.id=mp-order-1", {
+  function makeRequest(body: unknown = { event: "new" }) {
+    return new NextRequest("https://gamerlucky.example/api/payments/webhook", {
       method: "POST",
-      headers: { "x-signature": "ts=123,v1=signature", "x-request-id": "request-1" },
-      body: JSON.stringify({ action: "order.updated" }),
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
     });
   }
 
-  it("verifies the order with Mercado Pago and confirms the complete entry batch", async () => {
-    jest.mocked(getMercadoPagoOrder).mockResolvedValue({
-      id: "mp-order-1",
-      external_reference: "payment-1",
-      total_amount: "5.00",
-      status: "processed",
-      status_detail: "accredited",
+  it("uses the callback only as a trigger and verifies the payment with LivePix before confirming the batch", async () => {
+    mockedDb.payment.findFirst.mockResolvedValue({
+      id: "local-payment-id",
+      amountCents: 500,
+      provider: "LIVEPIX",
+      providerId: "livepix-reference",
+      status: "PENDING",
+      entries: [{ id: "entry-1" }, { id: "entry-2" }],
+      entry: null,
     });
-    const paymentUpdate = jest.fn();
+    const paymentUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
     const entryUpdateMany = jest.fn();
-    const transaction = {
-      payment: {
-        findUnique: jest.fn().mockResolvedValue({
-          id: "payment-1",
-          amountCents: 500,
-          providerId: "mp-order-1",
-          status: "PENDING",
-          entries: [{ id: "entry-1" }, { id: "entry-2" }],
-          entry: null,
-        }),
-        update: paymentUpdate,
-      },
-      entry: { updateMany: entryUpdateMany, deleteMany: jest.fn() },
-    };
-    mockedDb.$transaction.mockImplementation(async (callback) => callback(transaction));
+    mockedDb.$transaction.mockImplementation(async (callback) => callback({
+      payment: { updateMany: paymentUpdateMany },
+      entry: { updateMany: entryUpdateMany },
+    }));
 
     const response = await POST(makeRequest());
 
     expect(response.status).toBe(200);
-    expect(getMercadoPagoOrder).toHaveBeenCalledWith("mp-order-1");
-    expect(verifyMercadoPagoWebhook).toHaveBeenCalledWith({
-      signature: "ts=123,v1=signature",
-      requestId: "request-1",
-      dataId: "mp-order-1",
-    });
-    expect(paymentUpdate).toHaveBeenCalledWith({
-      where: { id: "payment-1" },
-      data: { status: "PAID", providerId: "mp-order-1" },
+    expect(getLivePixAccountId).toHaveBeenCalled();
+    expect(getLivePixPayment).toHaveBeenCalledWith("provider-payment-id");
+    expect(mockedDb.payment.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { provider: "LIVEPIX", providerId: "livepix-reference" },
+    }));
+    expect(livePixPaymentMatches).toHaveBeenCalledWith(
+      { id: "provider-payment-id", reference: "livepix-reference", amount: 500, currency: "BRL" },
+      "livepix-reference",
+      500,
+    );
+    expect(paymentUpdateMany).toHaveBeenCalledWith({
+      where: { id: "local-payment-id", provider: "LIVEPIX", providerId: "livepix-reference", status: "PENDING" },
+      data: { status: "PAID" },
     });
     expect(entryUpdateMany).toHaveBeenCalledWith({
-      where: { id: { in: ["entry-1", "entry-2"] } },
+      where: { id: { in: ["entry-1", "entry-2"] }, status: "PENDING" },
       data: { status: "PAID" },
     });
   });
 
-  it("does not settle a payment when the confirmed Order amount differs", async () => {
-    jest.mocked(getMercadoPagoOrder).mockResolvedValue({
-      id: "mp-order-1",
-      external_reference: "payment-1",
-      total_amount: "4.99",
-      status: "processed",
-      status_detail: "accredited",
+  it("rejects a callback from a different LivePix application before querying payment data", async () => {
+    jest.mocked(parseLivePixPaymentEvent).mockReturnValue({
+      userId: "livepix-user-id",
+      clientId: "other-client",
+      paymentId: "provider-payment-id",
+      reference: "livepix-reference",
     });
-    const paymentUpdate = jest.fn();
-    const transaction = {
-      payment: {
-        findUnique: jest.fn().mockResolvedValue({
-          id: "payment-1",
-          amountCents: 500,
-          providerId: "mp-order-1",
-          status: "PENDING",
-          entries: [{ id: "entry-1" }],
-          entry: null,
-        }),
-        update: paymentUpdate,
-      },
-      entry: { updateMany: jest.fn(), deleteMany: jest.fn() },
-    };
-    mockedDb.$transaction.mockImplementation(async (callback) => callback(transaction));
-
-    const response = await POST(makeRequest());
-
-    expect(response.status).toBe(200);
-    expect(paymentUpdate).not.toHaveBeenCalled();
-    expect(transaction.entry.updateMany).not.toHaveBeenCalled();
-  });
-
-  it("rejects notifications with an invalid signature without querying the provider", async () => {
-    jest.mocked(verifyMercadoPagoWebhook).mockReturnValue(false);
 
     const response = await POST(makeRequest());
 
     expect(response.status).toBe(401);
-    expect(getMercadoPagoOrder).not.toHaveBeenCalled();
+    expect(getLivePixPayment).not.toHaveBeenCalled();
+    expect(mockedDb.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("does not settle a payment when the provider amount does not match the stored total", async () => {
+    mockedDb.payment.findFirst.mockResolvedValue({
+      id: "local-payment-id",
+      amountCents: 500,
+      provider: "LIVEPIX",
+      providerId: "livepix-reference",
+      status: "PENDING",
+      entries: [{ id: "entry-1" }],
+      entry: null,
+    });
+    jest.mocked(livePixPaymentMatches).mockReturnValue(false);
+
+    const response = await POST(makeRequest());
+
+    expect(response.status).toBe(200);
+    expect(mockedDb.$transaction).not.toHaveBeenCalled();
   });
 });

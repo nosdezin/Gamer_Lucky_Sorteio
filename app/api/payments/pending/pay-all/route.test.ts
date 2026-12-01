@@ -1,7 +1,7 @@
 import { POST } from "@/app/api/payments/pending/pay-all/route";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { cancelMercadoPagoOrder, createMercadoPagoPixOrder, isMercadoPagoConfigured } from "@/lib/payments";
+import { createLivePixPayment, isLivePixConfigured } from "@/lib/payments";
 
 jest.mock("@/lib/auth", () => ({ requireUser: jest.fn() }));
 jest.mock("@/lib/db", () => ({
@@ -12,11 +12,14 @@ jest.mock("@/lib/db", () => ({
   },
 }));
 jest.mock("@/lib/payments", () => ({
-  cancelMercadoPagoOrder: jest.fn(),
-  createMercadoPagoPixOrder: jest.fn(),
-  getMercadoPagoReadiness: jest.fn(() => ({ ready: true, missingEnvironmentVariables: [] })),
-  isMercadoPagoConfigured: jest.fn(),
-  isMercadoPagoOrderPaid: jest.fn(),
+  LIVEPIX_PAYMENT_CREATING: "livepix:creating",
+  LivePixApiError: class LivePixApiError extends Error {
+    constructor(readonly operation: string, readonly status: number) { super(`LIVEPIX_PROVIDER_ERROR_${status}`); }
+  },
+  createLivePixPayment: jest.fn(),
+  getLivePixReadiness: jest.fn(() => ({ ready: true, missingEnvironmentVariables: [] })),
+  isLivePixConfigured: jest.fn(),
+  isLivePixCreationPending: jest.fn((id) => id === "livepix:creating"),
 }));
 
 const firstPendingEntry = {
@@ -29,6 +32,7 @@ const firstPendingEntry = {
     id: "old-payment-1",
     amountCents: 300,
     status: "PENDING",
+    provider: null,
     providerId: null,
     pixPayload: null,
     qrCodeDataUrl: null,
@@ -45,6 +49,7 @@ const secondPendingEntry = {
     id: "old-payment-2",
     amountCents: 450,
     status: "PENDING",
+    provider: null,
     providerId: null,
     pixPayload: null,
     qrCodeDataUrl: null,
@@ -59,21 +64,17 @@ describe("POST /api/payments/pending/pay-all", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.mocked(requireUser).mockResolvedValue({
-      id: "player-1",
-      email: "player@example.com",
-    } as never);
-    jest.mocked(isMercadoPagoConfigured).mockReturnValue(true);
+    jest.mocked(requireUser).mockResolvedValue({ id: "player-1", email: "player@example.com" } as never);
+    jest.mocked(isLivePixConfigured).mockReturnValue(true);
     entryModel.findMany.mockResolvedValue([firstPendingEntry, secondPendingEntry]);
-    paymentModel.updateMany.mockResolvedValue({ count: 2 });
-    jest.mocked(createMercadoPagoPixOrder).mockResolvedValue({
-      providerId: "new-mp-order",
-      pixPayload: "pix-copy-paste",
+    jest.mocked(createLivePixPayment).mockResolvedValue({
+      providerId: "livepix-reference",
+      pixPayload: "https://checkout.livepix.gg/session",
       qrCodeDataUrl: "data:image/png;base64,abc",
     });
   });
 
-  it("consolidates pending entries across raffles using the sum of server prices", async () => {
+  it("consolidates pending entries across raffles using the server-calculated total", async () => {
     const tx = {
       entry: {
         findMany: jest.fn().mockResolvedValue([firstPendingEntry, secondPendingEntry]),
@@ -85,34 +86,53 @@ describe("POST /api/payments/pending/pay-all", () => {
       },
     };
     transactionModel.$transaction.mockImplementation(async (callback) => callback(tx));
+    paymentModel.updateMany.mockResolvedValue({ count: 1 });
 
     const response = await POST();
     const body = await response.json();
 
     expect(response.status).toBe(200);
     expect(body.paymentId).toBe("combined-payment");
-    expect(tx.payment.create).toHaveBeenCalledWith({ data: { amountCents: 750, userId: "player-1" } });
+    expect(tx.payment.create).toHaveBeenCalledWith({
+      data: {
+        amountCents: 750,
+        userId: "player-1",
+        provider: "LIVEPIX",
+        providerId: "livepix:creating",
+      },
+    });
     expect(tx.entry.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ id: { in: ["entry-1", "entry-2"] }, status: "PENDING" }),
       data: { paymentId: "combined-payment" },
     }));
-    expect(createMercadoPagoPixOrder).toHaveBeenCalledWith(expect.objectContaining({
+    expect(createLivePixPayment).toHaveBeenCalledWith({
       paymentId: "combined-payment",
       amountCents: 750,
-      payerEmail: "player@example.com",
-      description: expect.stringContaining("Game One, Game Two"),
-    }));
-    expect(cancelMercadoPagoOrder).not.toHaveBeenCalled();
+    });
+    expect(paymentModel.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: "combined-payment",
+        status: "PENDING",
+        provider: "LIVEPIX",
+        providerId: "livepix:creating",
+      },
+      data: {
+        providerId: "livepix-reference",
+        pixPayload: "https://checkout.livepix.gg/session",
+        qrCodeDataUrl: "data:image/png;base64,abc",
+      },
+    });
   });
 
-  it("reuses a single existing pending QR instead of creating a duplicate charge", async () => {
+  it("reuses a single existing LivePix checkout instead of creating a duplicate", async () => {
     entryModel.findMany.mockResolvedValue([{
       ...firstPendingEntry,
       paymentBatch: {
         ...firstPendingEntry.paymentBatch,
+        provider: "LIVEPIX",
         amountCents: 300,
-        providerId: "existing-order",
-        pixPayload: "existing-pix",
+        providerId: "livepix-reference",
+        pixPayload: "https://checkout.livepix.gg/existing",
         qrCodeDataUrl: "data:image/png;base64,existing",
       },
     }]);
@@ -121,51 +141,47 @@ describe("POST /api/payments/pending/pay-all", () => {
     const body = await response.json();
 
     expect(response.status).toBe(200);
-    expect(body.paymentId).toBe("old-payment-1");
-    expect(body.reused).toBe(true);
+    expect(body).toEqual({ paymentId: "old-payment-1", reused: true });
     expect(transactionModel.$transaction).not.toHaveBeenCalled();
-    expect(createMercadoPagoPixOrder).not.toHaveBeenCalled();
+    expect(createLivePixPayment).not.toHaveBeenCalled();
   });
 
-  it("cancels old provider Orders before merging their entries into one new charge", async () => {
-    const activeEntry = {
+  it("does not create another checkout for a legacy provider payment that cannot be cancelled", async () => {
+    entryModel.findMany.mockResolvedValue([{
       ...firstPendingEntry,
       paymentBatch: {
         ...firstPendingEntry.paymentBatch,
-        providerId: "old-mp-order",
-        pixPayload: "old-pix-code",
+        provider: "LEGACY",
+        providerId: "legacy-reference",
+        pixPayload: "old-provider-data",
         qrCodeDataUrl: "data:image/png;base64,old",
       },
-    };
-    entryModel.findMany.mockResolvedValue([activeEntry, secondPendingEntry]);
-    jest.mocked(cancelMercadoPagoOrder).mockResolvedValue({
-      id: "old-mp-order",
-      external_reference: "old-payment-1",
-      status: "cancelled",
-    });
-    const tx = {
-      entry: {
-        findMany: jest.fn().mockResolvedValue([activeEntry, secondPendingEntry]),
-        updateMany: jest.fn().mockResolvedValue({ count: 2 }),
-      },
-      payment: {
-        create: jest.fn().mockResolvedValue({ id: "combined-payment" }),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-      },
-    };
-    transactionModel.$transaction.mockImplementation(async (callback) => callback(tx));
+    }]);
 
     const response = await POST();
 
-    expect(response.status).toBe(200);
-    expect(cancelMercadoPagoOrder).toHaveBeenCalledWith("old-mp-order");
-    expect(createMercadoPagoPixOrder).toHaveBeenCalledWith(expect.objectContaining({
-      paymentId: "combined-payment",
-      amountCents: 750,
-    }));
+    expect(response.status).toBe(409);
+    expect(createLivePixPayment).not.toHaveBeenCalled();
+    expect(transactionModel.$transaction).not.toHaveBeenCalled();
   });
 
-  it("does not create a combined charge if entries changed concurrently", async () => {
+  it("does not retry a provider request with an ambiguous result", async () => {
+    entryModel.findMany.mockResolvedValue([{
+      ...firstPendingEntry,
+      paymentBatch: {
+        ...firstPendingEntry.paymentBatch,
+        provider: "LIVEPIX",
+        providerId: "livepix:creating",
+      },
+    }]);
+
+    const response = await POST();
+
+    expect(response.status).toBe(409);
+    expect(createLivePixPayment).not.toHaveBeenCalled();
+  });
+
+  it("does not create a checkout when concurrent entry changes prevent a complete reservation", async () => {
     const tx = {
       entry: {
         findMany: jest.fn().mockResolvedValue([firstPendingEntry, secondPendingEntry]),
@@ -183,6 +199,6 @@ describe("POST /api/payments/pending/pay-all", () => {
 
     expect(response.status).toBe(409);
     expect(body.error).toContain("mudaram");
-    expect(createMercadoPagoPixOrder).not.toHaveBeenCalled();
+    expect(createLivePixPayment).not.toHaveBeenCalled();
   });
 });

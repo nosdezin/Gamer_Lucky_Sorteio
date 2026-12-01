@@ -49,7 +49,7 @@ export function RaffleEntry({ raffleId, entryLimit, priceCents, reservedNumbers 
       {selectedNumbers.length > 0 && <p className="selected-numbers-summary">{selectedNumbers.length} {selectedNumbers.length === 1 ? "número selecionado" : "números selecionados"} · Total: <strong>{total}</strong></p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <button className="button button-primary button-wide" disabled={!selectedNumbers.length || busy || (priceCents > 0 && totalCents < 100)} onClick={join}>{busy ? "Processando..." : selectedNumbers.length ? `Participar com ${selectedNumbers.length} ${selectedNumbers.length === 1 ? "número" : "números"}` : "Selecione seus números"}</button>
-      {priceCents > 0 && selectedNumbers.length > 0 && totalCents < 100 && <p className="form-error">O total precisa ser de pelo menos R$ 1,00 para gerar um Pix.</p>}
+      {priceCents > 0 && selectedNumbers.length > 0 && totalCents < 100 && <p className="form-error">O total precisa ser de pelo menos R$ 1,00 para abrir o checkout.</p>}
       <p className="subtle-text">O total é calculado no servidor e a participação será confirmada após o pagamento, quando aplicável.</p>
     </section>
   );

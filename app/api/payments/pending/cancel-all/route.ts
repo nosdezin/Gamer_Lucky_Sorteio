@@ -2,24 +2,16 @@ import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { errorResponse } from "@/lib/http";
-import {
-  cancelMercadoPagoOrder,
-  getMercadoPagoApiReadiness,
-  isMercadoPagoApiConfigured,
-  isMercadoPagoOrderPaid,
-} from "@/lib/payments";
+import { findReceivedLivePixPayment, livePixPaymentMatches } from "@/lib/payments";
 
 type PendingPayment = {
   id: string;
   amountCents: number;
   status: string;
+  provider: string | null;
   providerId: string | null;
   entryId: string | null;
 };
-
-function orderTotalMatches(orderTotal: string | undefined, amountCents: number) {
-  return orderTotal === (amountCents / 100).toFixed(2);
-}
 
 export async function POST() {
   try {
@@ -36,46 +28,26 @@ export async function POST() {
       .flatMap((entry) => [entry.paymentBatch, entry.payment])
       .filter((payment): payment is NonNullable<typeof payment> => Boolean(payment))
       .map((payment) => [payment.id, payment])).values()] as PendingPayment[];
-    const paymentsWithOrders = payments.filter((payment) => payment.status === "PENDING" && payment.providerId);
-    if (paymentsWithOrders.length && !isMercadoPagoApiConfigured()) {
-      const readiness = getMercadoPagoApiReadiness();
-      return NextResponse.json({
-        error: `Não é possível cancelar as cobranças Pix externas enquanto faltar ${readiness.missingEnvironmentVariables.join(" e ")}.`,
-        missingEnvironmentVariables: readiness.missingEnvironmentVariables,
-      }, { status: 503 });
-    }
-
-    const cancelledPaymentIds: string[] = [];
-    const blockedPaymentIds: string[] = [];
+    const providerPayments = payments.filter((payment) => payment.status === "PENDING" && payment.providerId);
     const paidPaymentIds: string[] = [];
-    for (const payment of paymentsWithOrders) {
+    const blockedPaymentIds: string[] = [];
+
+    for (const payment of providerPayments) {
+      if (payment.provider !== "LIVEPIX" || payment.providerId === "livepix:creating") {
+        blockedPaymentIds.push(payment.id);
+        continue;
+      }
       try {
-        const order = await cancelMercadoPagoOrder(payment.providerId!);
-        const isCancelled = order.id === payment.providerId &&
-          order.external_reference === payment.id &&
-          ["canceled", "cancelled"].includes(order.status ?? "");
-        if (isCancelled) {
-          cancelledPaymentIds.push(payment.id);
-          continue;
-        }
-        if (order.id === payment.providerId && order.external_reference === payment.id &&
-            orderTotalMatches(order.total_amount, payment.amountCents) &&
-            isMercadoPagoOrderPaid(order, payment.amountCents)) {
+        const received = await findReceivedLivePixPayment(payment.providerId!);
+        if (received && livePixPaymentMatches(received, payment.providerId!, payment.amountCents)) {
           paidPaymentIds.push(payment.id);
-          continue;
+        } else {
+          blockedPaymentIds.push(payment.id);
         }
+      } catch {
         blockedPaymentIds.push(payment.id);
-        console.warn("Mercado Pago order could not be cancelled by the customer.", {
+        console.error("LivePix payment status could not be reconciled before cancellation.", {
           operation: "cancel_pending_payment",
-          paymentId: payment.id,
-          providerStatus: order.status ?? "unknown",
-        });
-      } catch (error) {
-        blockedPaymentIds.push(payment.id);
-        console.error("Could not cancel pending Mercado Pago Order.", {
-          operation: "cancel_pending_payment",
-          paymentId: payment.id,
-          errorType: error instanceof Error && error.name === "AbortError" ? "timeout" : "request_failed",
         });
       }
     }
@@ -86,7 +58,7 @@ export async function POST() {
         const payment = await transaction.payment.findUnique({ where: { id: paymentId } });
         if (!payment || payment.status !== "PENDING") continue;
         const changed = await transaction.payment.updateMany({
-          where: { id: payment.id, status: "PENDING" },
+          where: { id: payment.id, provider: "LIVEPIX", providerId: payment.providerId, status: "PENDING" },
           data: { status: "PAID" },
         });
         if (!changed.count) continue;
@@ -104,28 +76,29 @@ export async function POST() {
         }
       }
 
-        const safeToRelease = payments.filter((payment) =>
-          payment.status === "FAILED" ||
-          (payment.status === "PENDING" && (!payment.providerId || cancelledPaymentIds.includes(payment.id))),
-        );
+      const safeToRelease = payments.filter((payment) =>
+        payment.status === "FAILED" ||
+        (payment.status === "PENDING" && !payment.providerId),
+      );
       let removed = 0;
       for (const candidate of safeToRelease) {
         const payment = await transaction.payment.findUnique({ where: { id: candidate.id } });
-          if (!payment || !["PENDING", "FAILED"].includes(payment.status)) continue;
-          if (payment.status === "PENDING") {
-            const changed = await transaction.payment.updateMany({
-              where: { id: payment.id, status: "PENDING" },
-              data: { status: "FAILED", entryId: null },
-            });
-            if (!changed.count) continue;
-          }
+        if (!payment || !["PENDING", "FAILED"].includes(payment.status) || payment.providerId) continue;
+        const legacyEntryId = payment.entryId;
+        if (payment.status === "PENDING") {
+          const changed = await transaction.payment.updateMany({
+            where: { id: payment.id, status: "PENDING", providerId: null },
+            data: { status: "FAILED", entryId: null },
+          });
+          if (!changed.count) continue;
+        }
         const entriesForPayment = await transaction.entry.findMany({
           where: {
             userId: user.id,
             status: "PENDING",
             OR: [
               { paymentId: payment.id },
-              ...(payment.entryId ? [{ id: payment.entryId }] : []),
+              ...(legacyEntryId ? [{ id: legacyEntryId }] : []),
             ],
           },
           select: { id: true },
@@ -157,7 +130,7 @@ export async function POST() {
 
     if (blockedPaymentIds.length) {
       return NextResponse.json({
-        error: "Algumas cobranças ainda não podem ser canceladas pelo Mercado Pago. Elas continuam reservadas; atualize o painel para conferir o status.",
+        error: "A API LivePix não oferece cancelamento de uma solicitação de pagamento já iniciada. Essas reservas permanecem ativas; pagamentos recebidos foram reconciliados.",
         cancelledEntries: outcome.removed,
         confirmedEntries: outcome.confirmed,
         blockedPayments: blockedPaymentIds.length,

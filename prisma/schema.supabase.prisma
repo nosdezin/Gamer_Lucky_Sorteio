@@ -97,6 +97,7 @@ model Payment {
   id            String        @id @default(cuid())
   userId        String?
   entryId       String?       @unique
+  provider      String?
   amountCents   Int
   status        PaymentStatus @default(PENDING)
   providerId    String?

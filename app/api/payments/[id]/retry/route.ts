@@ -3,21 +3,24 @@ import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { errorResponse } from "@/lib/http";
 import {
-  cancelMercadoPagoOrder,
-  createMercadoPagoPixOrder,
-  getMercadoPagoReadiness,
-  isMercadoPagoConfigured,
+  createLivePixPayment,
+  getLivePixReadiness,
+  isLivePixConfigured,
+  isLivePixCreationPending,
+  LIVEPIX_PAYMENT_CREATING,
+  LivePixApiError,
 } from "@/lib/payments";
 
 export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {
+  let claimedPaymentId: string | null = null;
   try {
     const user = await requireUser();
     const { id } = await params;
-    if (!isMercadoPagoConfigured()) {
-      const readiness = getMercadoPagoReadiness();
+    if (!isLivePixConfigured()) {
+      const readiness = getLivePixReadiness();
       return NextResponse.json({
-        error: `Pagamento indisponível: configure ${readiness.missingEnvironmentVariables.join(" e ")} nas variáveis de ambiente da Vercel e faça um novo deploy.`,
-        code: "MERCADO_PAGO_NOT_CONFIGURED",
+        error: `Pagamento indisponível: configure ${readiness.missingEnvironmentVariables.join(" e ")} no servidor.`,
+        code: "LIVEPIX_NOT_CONFIGURED",
         missingEnvironmentVariables: readiness.missingEnvironmentVariables,
       }, { status: 503 });
     }
@@ -33,48 +36,72 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
     if (!entries.length || entries.some((entry) => entry.userId !== user.id)) {
       return NextResponse.json({ error: "Esta cobrança não pertence à sua conta." }, { status: 404 });
     }
-    if (payment.providerId && payment.pixPayload && payment.qrCodeDataUrl) {
-      return NextResponse.json({ paymentId: payment.id });
+    if (payment.providerId && payment.provider === "LIVEPIX" &&
+        !isLivePixCreationPending(payment.providerId) && payment.pixPayload && payment.qrCodeDataUrl) {
+      return NextResponse.json({ paymentId: payment.id, reused: true });
+    }
+    if (payment.providerId) {
+      return NextResponse.json({
+        error: isLivePixCreationPending(payment.providerId)
+          ? "A solicitação está sendo criada ou precisa de reconciliação pelo suporte. Não tente gerar outra cobrança."
+          : "Esta cobrança pertence a uma integração anterior e não pode ser recriada automaticamente.",
+      }, { status: 409 });
     }
 
-    const raffleNames = [...new Set(entries.map((entry) => entry.raffle.title))];
-    const description = `${raffleNames.join(", ")} - números ${entries.map((entry) => entry.number).sort((a, b) => a - b).join(", ")}`;
-    const charge = await createMercadoPagoPixOrder({
+    const claim = await db.payment.updateMany({
+      where: { id: payment.id, status: "PENDING", providerId: null },
+      data: { provider: "LIVEPIX", providerId: LIVEPIX_PAYMENT_CREATING },
+    });
+    if (!claim.count) {
+      const current = await db.payment.findUnique({ where: { id: payment.id } });
+      if (current?.provider === "LIVEPIX" && current.pixPayload && current.qrCodeDataUrl) {
+        return NextResponse.json({ paymentId: payment.id, reused: true });
+      }
+      return NextResponse.json({ error: "A cobrança mudou durante a operação. Atualize o painel e tente novamente." }, { status: 409 });
+    }
+    claimedPaymentId = payment.id;
+
+    const charge = await createLivePixPayment({
       paymentId: payment.id,
       amountCents: payment.amountCents,
-      description,
-      payerEmail: user.email,
     });
     const saved = await db.payment.updateMany({
-      where: { id: payment.id, status: "PENDING" },
+      where: {
+        id: payment.id,
+        status: "PENDING",
+        provider: "LIVEPIX",
+        providerId: LIVEPIX_PAYMENT_CREATING,
+      },
       data: charge,
     });
     if (!saved.count) {
-      try {
-        await cancelMercadoPagoOrder(charge.providerId);
-      } catch {
-        console.error("Could not cancel an Order created for an already-cancelled local payment.", {
-          operation: "cancel_orphaned_order",
-        });
-      }
-      return NextResponse.json({ error: "A cobrança foi cancelada durante a geração do Pix." }, { status: 409 });
+      console.error("LivePix checkout was created but could not be attached to its local reservation.", {
+        operation: "persist_created_payment",
+      });
+      return NextResponse.json({
+        error: "A cobrança foi criada, mas não foi possível confirmar a reserva. Entre em contato com o suporte antes de tentar novamente.",
+      }, { status: 409 });
     }
     return NextResponse.json({ paymentId: payment.id });
   } catch (error) {
-    console.error("Mercado Pago order retry failed.", {
-      error: error instanceof Error ? error.message : "unknown",
-    });
-    if (error instanceof Error && error.message === "PAGAMENTO_INDISPONIVEL") {
-      const readiness = getMercadoPagoReadiness();
+    if (error instanceof LivePixApiError) {
+      if (error.status >= 400 && error.status < 500 && claimedPaymentId) {
+        await db.payment.updateMany({
+          where: {
+            id: claimedPaymentId,
+            status: "PENDING",
+            provider: "LIVEPIX",
+            providerId: LIVEPIX_PAYMENT_CREATING,
+          },
+          data: { providerId: null },
+        });
+        return NextResponse.json({
+          error: "O LivePix recusou a solicitação. Confira a configuração da aplicação e tente novamente.",
+        }, { status: 502 });
+      }
+      console.error("LivePix checkout retry could not be confirmed.", { operation: error.operation });
       return NextResponse.json({
-        error: `Pagamento indisponível: configure ${readiness.missingEnvironmentVariables.join(" e ")} nas variáveis de ambiente da Vercel e faça um novo deploy.`,
-        code: "MERCADO_PAGO_NOT_CONFIGURED",
-        missingEnvironmentVariables: readiness.missingEnvironmentVariables,
-      }, { status: 503 });
-    }
-    if (error instanceof Error && error.message.startsWith("MERCADO_PAGO_PROVIDER_ERROR_")) {
-      return NextResponse.json({
-        error: "O Mercado Pago recusou a solicitação de cobrança. Confira o access token e o ambiente configurado.",
+        error: "Não foi possível confirmar se o LivePix recebeu a solicitação. Seus números continuam reservados para evitar uma cobrança duplicada; contate o suporte.",
       }, { status: 502 });
     }
     return errorResponse(error);

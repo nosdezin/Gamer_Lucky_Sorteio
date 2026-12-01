@@ -29,12 +29,12 @@ export function PaymentStatusWatcher({ paymentId }: { paymentId: string }) {
       } finally {
         checking = false;
       }
-    }, 3500);
+    }, 15_000);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
   }, [paymentId, router]);
 
-  return <p className="subtle-text" role="status">Aguardando confirmação segura do Mercado Pago. Esta página atualizará seu painel quando o pagamento for confirmado.</p>;
+  return <p className="subtle-text" role="status">Aguardando confirmação do LivePix. Esta página atualizará seu painel quando o pagamento for validado pelo servidor.</p>;
 }

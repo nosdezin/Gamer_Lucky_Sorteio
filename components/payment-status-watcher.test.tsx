@@ -46,7 +46,7 @@ describe("payment status watcher", () => {
       root.render(createElement(PaymentStatusWatcher, { paymentId: "payment-123" }));
     });
     await act(async () => {
-      jest.advanceTimersByTime(3500);
+      jest.advanceTimersByTime(15_000);
       await Promise.resolve();
       await Promise.resolve();
     });

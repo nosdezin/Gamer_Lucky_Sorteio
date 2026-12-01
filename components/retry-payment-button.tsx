@@ -16,18 +16,18 @@ export function RetryPaymentButton({ paymentId }: { paymentId: string }) {
     try {
       const response = await fetch(`/api/payments/${paymentId}/retry`, { method: "POST" });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error ?? "Não foi possível gerar o Pix.");
+      if (!response.ok) throw new Error(result.error ?? "Não foi possível abrir o checkout.");
       router.refresh();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Não foi possível gerar o Pix.");
+      setError(reason instanceof Error ? reason.message : "Não foi possível abrir o checkout.");
     } finally {
       setBusy(false);
     }
   }
 
   return <>
-    {busy && <LoadingOverlay label="Gerando o Pix..." />}
+    {busy && <LoadingOverlay label="Abrindo checkout LivePix..." />}
     {error && <p className="form-error" role="alert">{error}</p>}
-    <button className="button button-primary button-wide" onClick={retry} disabled={busy}>Tentar gerar o Pix novamente</button>
+    <button className="button button-primary button-wide" onClick={retry} disabled={busy}>Tentar abrir checkout</button>
   </>;
 }

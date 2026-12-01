@@ -7,9 +7,11 @@ import { LoadingOverlay } from "@/components/loading-overlay";
 export function PendingPaymentsActions({
   entryCount,
   totalCents,
+  canCancel,
 }: {
   entryCount: number;
   totalCents: number;
+  canCancel: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -35,7 +37,7 @@ export function PendingPaymentsActions({
   }
 
   async function cancelAll() {
-    if (busy || !window.confirm(`Cancelar as solicitações pendentes de ${entryCount} números? Os números liberados poderão ser escolhidos por outras pessoas.`)) return;
+    if (busy || !window.confirm(`Cancelar as reservas locais de ${entryCount} números que ainda não foram enviadas ao checkout? Os números liberados poderão ser escolhidos por outras pessoas.`)) return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -66,16 +68,17 @@ export function PendingPaymentsActions({
     <div>
       <p className="eyebrow">PAGAMENTO PENDENTE</p>
       <h2>{entryCount} {entryCount === 1 ? "número aguardando" : "números aguardando"}</h2>
-      <p>Você pode pagar tudo em uma cobrança Pix ou cancelar as solicitações.</p>
+      <p>Você pode pagar tudo em um único checkout LivePix{canCancel ? " ou cancelar as reservas locais ainda não enviadas." : "."}</p>
     </div>
     <div className="pending-payments-total"><span>Total a pagar</span><strong>{total}</strong></div>
     <div className="pending-payments-controls">
       <button className="button button-primary" disabled={busy || totalCents < 100} onClick={payAll}>
         {busy ? "Processando..." : "Pagar tudo pendente"}
       </button>
-      <button className="button button-outline" disabled={busy} onClick={cancelAll}>Cancelar pagamentos pendentes</button>
+      {canCancel && <button className="button button-outline" disabled={busy} onClick={cancelAll}>Cancelar reservas sem checkout</button>}
     </div>
-    {totalCents < 100 && <p className="form-error">O total precisa ser de pelo menos R$ 1,00 para gerar um Pix.</p>}
+    {!canCancel && <p className="auth-muted">Há um checkout externo ativo ou em reconciliação. A API LivePix não oferece cancelamento; os números continuam reservados até a confirmação do pagamento ou revisão do suporte.</p>}
+    {totalCents < 100 && <p className="form-error">O total precisa ser de pelo menos R$ 1,00 para abrir o checkout.</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
     {notice && <p className="success-message" role="status">{notice}</p>}
   </section>;

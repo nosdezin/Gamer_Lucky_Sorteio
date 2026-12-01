@@ -29,6 +29,9 @@ export default async function DashboardPage({ searchParams }: { searchParams?: P
   }, new Map<string, { raffle: (typeof entries)[number]["raffle"]; entries: typeof entries }>()).values());
   const pendingEntries = entries.filter((entry) => entry.status === "PENDING");
   const pendingTotalCents = pendingEntries.reduce((sum, entry) => sum + entry.raffle.priceCents, 0);
+  const canCancelPendingEntries = pendingEntries.every((entry) =>
+    !(entry.paymentBatch ?? entry.payment)?.providerId,
+  );
   const confirmedPayment = params?.payment ? await db.payment.findUnique({
     where: { id: params.payment },
     include: { entries: { select: { userId: true } }, entry: { select: { userId: true } } },
@@ -47,7 +50,7 @@ export default async function DashboardPage({ searchParams }: { searchParams?: P
   return <main className="dashboard-page wrap"><div className="dashboard-top"><div><p className="eyebrow">SEU ESPAÇO</p><h1>Olá, {user.name.split(" ")[0]} <span>✦</span></h1><p>Acompanhe seus números e fique de olho nas próximas chances.</p></div><LogoutButton /></div>
     {showPaymentConfirmed && <div className="payment-confirmed-banner" role="status"><strong>Pagamento confirmado!</strong><span>Seus números agora aparecem como pagos no histórico abaixo.</span></div>}
     <div className="stat-grid"><article><span>Sorteios que participei</span><strong>{entries.length}</strong><small>inclui sorteios finalizados</small></article><article><span>Aguardando pagamento</span><strong>{pendingEntries.length}</strong><small>confirme para participar</small></article><article><span>Jogos em sorteio</span><strong>{openCount}</strong><small>novas chances para você</small></article></div>
-    {pendingEntries.length > 0 && <PendingPaymentsActions entryCount={pendingEntries.length} totalCents={pendingTotalCents} />}
+    {pendingEntries.length > 0 && <PendingPaymentsActions entryCount={pendingEntries.length} totalCents={pendingTotalCents} canCancel={canCancelPendingEntries} />}
     <div className="section-heading dashboard-heading"><div><p className="eyebrow">SUA JORNADA</p><h2>Sorteios que participei</h2><p className="dashboard-section-note">Seu histórico inclui sorteios em andamento e finalizados.</p></div></div>
     {groupedEntries.length ? <div className="entries-list">{groupedEntries.map((group) => {
       const raffle = group.raffle;

@@ -1,91 +1,80 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import {
-  getMercadoPagoOrder,
-  isMercadoPagoOrderPaid,
-  isMercadoPagoOrderTerminalFailure,
-  verifyMercadoPagoWebhook,
+  getLivePixAccountId,
+  getLivePixPayment,
+  livePixPaymentMatches,
+  parseLivePixPaymentEvent,
 } from "@/lib/payments";
 
-function amountMatches(amount: unknown, amountCents: number) {
-  if (typeof amount !== "string" || !/^\d+(?:\.\d{1,2})?$/.test(amount)) return false;
-  const [whole, fraction = ""] = amount.split(".");
-  return Number(whole) * 100 + Number(fraction.padEnd(2, "0")) === amountCents;
-}
-
 export async function POST(request: NextRequest) {
-  const url = new URL(request.url);
-  const dataId = url.searchParams.get("data.id");
-  const requestId = request.headers.get("x-request-id");
-  const signature = request.headers.get("x-signature");
-  if (!verifyMercadoPagoWebhook({
-    signature,
-    requestId,
-    dataId,
-  })) {
-    console.warn("Mercado Pago webhook authentication failed.", {
-      operation: "webhook_signature_validation",
-      reason: !process.env.MP_WEBHOOK_SECRET?.trim()
-        ? "webhook_secret_not_configured"
-        : !signature
-          ? "signature_header_missing"
-          : "signature_invalid_or_expired",
-    });
-    return NextResponse.json({ error: "Assinatura inválida." }, { status: 401 });
+  const contentLength = Number(request.headers.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > 16_384) {
+    return NextResponse.json({ error: "Notificação muito grande." }, { status: 413 });
+  }
+  let eventBody: unknown;
+  try {
+    eventBody = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Notificação inválida." }, { status: 400 });
+  }
+  const event = parseLivePixPaymentEvent(eventBody);
+  if (!event) return NextResponse.json({ error: "Notificação inválida." }, { status: 400 });
+  if (!process.env.LIVEPIX_CLIENT_ID?.trim() || event.clientId !== process.env.LIVEPIX_CLIENT_ID.trim()) {
+    console.warn("LivePix webhook application mismatch.", { reason: "client_id_mismatch" });
+    return NextResponse.json({ error: "Notificação não autorizada." }, { status: 401 });
   }
 
-  const topic = url.searchParams.get("type");
-  if (topic && topic !== "order") return NextResponse.json({ ok: true });
-  if (!dataId) return NextResponse.json({ error: "Notificação sem ID de Order." }, { status: 400 });
-
   try {
-    const order = await getMercadoPagoOrder(dataId);
-    if (order.id !== dataId || typeof order.external_reference !== "string") {
-      return NextResponse.json({ error: "Order incompatível." }, { status: 400 });
+    const accountId = await getLivePixAccountId();
+    if (event.userId !== accountId) {
+      console.warn("LivePix webhook account mismatch.", { reason: "account_id_mismatch" });
+      return NextResponse.json({ error: "Notificação não autorizada." }, { status: 401 });
     }
 
-    await db.$transaction(async (transaction) => {
-      const payment = await transaction.payment.findUnique({
-        where: { id: order.external_reference },
-        include: { entries: true, entry: true },
+    const providerPayment = await getLivePixPayment(event.paymentId);
+    if (providerPayment.id !== event.paymentId ||
+        providerPayment.reference !== event.reference) {
+      console.warn("LivePix payment notification did not match the provider record.", {
+        reason: "provider_payment_mismatch",
       });
-      if (!payment || payment.status !== "PENDING") return;
-      if (payment.providerId && payment.providerId !== order.id) return;
-      if (!amountMatches(order.total_amount, payment.amountCents)) return;
-
-      const entries = payment.entries.length ? payment.entries : payment.entry ? [payment.entry] : [];
-      if (!entries.length) return;
-      const entryIds = entries.map((entry) => entry.id);
-
-      if (isMercadoPagoOrderPaid(order, payment.amountCents)) {
-        await transaction.payment.update({
-          where: { id: payment.id },
-          data: { status: "PAID", providerId: order.id },
-        });
-        await transaction.entry.updateMany({
-          where: { id: { in: entryIds } },
-          data: { status: "PAID" },
-        });
-      } else if (isMercadoPagoOrderTerminalFailure(order)) {
-        await transaction.payment.update({
-          where: { id: payment.id },
-          data: { status: "FAILED", providerId: order.id },
-        });
-        await transaction.entry.deleteMany({ where: { id: { in: entryIds } } });
-      } else if (!payment.providerId) {
-        await transaction.payment.update({
-          where: { id: payment.id },
-          data: { providerId: order.id },
-        });
-      }
+      return NextResponse.json({ ok: true });
+    }
+    const payment = await db.payment.findFirst({
+      where: { provider: "LIVEPIX", providerId: providerPayment.reference },
+      include: { entries: true, entry: true },
     });
+    if (!payment || payment.status !== "PENDING" ||
+        !payment.providerId ||
+        !livePixPaymentMatches(providerPayment, payment.providerId, payment.amountCents)) {
+      return NextResponse.json({ ok: true });
+    }
+    const entryIds = payment.entries.length
+      ? payment.entries.map((entry) => entry.id)
+      : payment.entry ? [payment.entry.id] : [];
+    if (!entryIds.length) return NextResponse.json({ ok: true });
 
+    await db.$transaction(async (transaction) => {
+      const changed = await transaction.payment.updateMany({
+        where: {
+          id: payment.id,
+          provider: "LIVEPIX",
+          providerId: providerPayment.reference,
+          status: "PENDING",
+        },
+        data: { status: "PAID" },
+      });
+      if (!changed.count) return;
+      await transaction.entry.updateMany({
+        where: { id: { in: entryIds }, status: "PENDING" },
+        data: { status: "PAID" },
+      });
+    });
     return NextResponse.json({ ok: true });
-  } catch (error) {
-    console.error("Mercado Pago webhook order verification failed.", {
-      dataId,
-      error: error instanceof Error ? error.message : "unknown",
+  } catch {
+    console.error("LivePix webhook could not verify the payment with the provider.", {
+      operation: "verify_webhook_payment",
     });
-    return NextResponse.json({ error: "Não foi possível verificar a Order agora." }, { status: 502 });
+    return NextResponse.json({ error: "Não foi possível verificar o pagamento agora." }, { status: 502 });
   }
 }

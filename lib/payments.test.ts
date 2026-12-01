@@ -1,215 +1,208 @@
-import { createHmac } from "node:crypto";
 import {
-  cancelMercadoPagoOrder,
-  createMercadoPagoPixOrder,
-  getMercadoPagoApiReadiness,
-  getMercadoPagoReadiness,
-  isMercadoPagoApiConfigured,
-  isMercadoPagoOrderPaid,
-  verifyMercadoPagoWebhook,
+  createLivePixPayment,
+  findReceivedLivePixPayment,
+  getLivePixPayment,
+  getLivePixReadiness,
+  isLivePixCheckoutUrl,
+  livePixPaymentMatches,
+  parseLivePixPaymentEvent,
 } from "@/lib/payments";
 
-describe("Mercado Pago Pix Order creation", () => {
-  const originalAccessToken = process.env.MP_ACCESS_TOKEN;
-  const originalWebhookSecret = process.env.MP_WEBHOOK_SECRET;
+let testCredentialId = 0;
+
+describe("LivePix checkout API", () => {
+  let serial = 0;
+  const originalEnvironment = {
+    clientId: process.env.LIVEPIX_CLIENT_ID,
+    clientSecret: process.env.LIVEPIX_CLIENT_SECRET,
+    appUrl: process.env.APP_URL,
+  };
+
+  beforeEach(() => {
+    jest.restoreAllMocks();
+    serial = ++testCredentialId;
+    process.env.LIVEPIX_CLIENT_ID = `client-${serial}`;
+    process.env.LIVEPIX_CLIENT_SECRET = `secret-${serial}`;
+    process.env.APP_URL = "https://gamerlucky.example";
+  });
 
   afterEach(() => {
     jest.restoreAllMocks();
-    if (originalAccessToken === undefined) delete process.env.MP_ACCESS_TOKEN;
-    else process.env.MP_ACCESS_TOKEN = originalAccessToken;
-    if (originalWebhookSecret === undefined) delete process.env.MP_WEBHOOK_SECRET;
-    else process.env.MP_WEBHOOK_SECRET = originalWebhookSecret;
+    if (originalEnvironment.clientId === undefined) delete process.env.LIVEPIX_CLIENT_ID;
+    else process.env.LIVEPIX_CLIENT_ID = originalEnvironment.clientId;
+    if (originalEnvironment.clientSecret === undefined) delete process.env.LIVEPIX_CLIENT_SECRET;
+    else process.env.LIVEPIX_CLIENT_SECRET = originalEnvironment.clientSecret;
+    if (originalEnvironment.appUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = originalEnvironment.appUrl;
   });
 
-  it("creates an idempotent server-priced Pix order and extracts the QR details", async () => {
-    process.env.MP_ACCESS_TOKEN = "test-access-token";
-    process.env.MP_WEBHOOK_SECRET = "test-webhook-secret";
-    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(new Response(JSON.stringify({
-      id: "mp-order-123",
-      transactions: {
-        payments: [{
-          payment_method: {
-            qr_code: "pix-copy-paste",
-            qr_code_base64: "cXItY29kZQ==",
-          },
-        }],
-      },
-    }), { status: 201 }));
+  function tokenResponse() {
+    return new Response(JSON.stringify({ access_token: "private-token", expires_in: 3600 }), { status: 200 });
+  }
 
-    const result = await createMercadoPagoPixOrder({
-      paymentId: "local-payment-123",
-      amountCents: 1250,
-      description: "Game giveaway - números 1, 2",
-      payerEmail: "player@example.com",
-    });
+  it("requests a server-priced hosted checkout using OAuth client credentials", async () => {
+    const fetchMock = jest.spyOn(global, "fetch")
+      .mockResolvedValueOnce(tokenResponse())
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        data: {
+          reference: "livepix-reference-1",
+          redirectUrl: "https://checkout.livepix.gg/checkout-1",
+        },
+      }), { status: 201 }));
 
-    expect(result).toEqual({
-      providerId: "mp-order-123",
-      pixPayload: "pix-copy-paste",
-      qrCodeDataUrl: "data:image/png;base64,cXItY29kZQ==",
-    });
-    expect(fetchMock).toHaveBeenCalledWith(
-      "https://api.mercadopago.com/v1/orders",
-      expect.objectContaining({
-        method: "POST",
-        headers: expect.objectContaining({
-          Authorization: "Bearer test-access-token",
-          "X-Idempotency-Key": expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
-        }),
-        body: expect.stringContaining('"total_amount":"12.50"'),
-      }),
-    );
-    const requestBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
-    expect(requestBody.transactions.payments[0].payment_method).toEqual({ id: "pix", type: "bank_transfer" });
-    expect(requestBody.payer.email).toBe("player@example.com");
-  });
+    const result = await createLivePixPayment({ paymentId: "local-payment-1", amountCents: 1250 });
 
-  it("logs safe request metadata for provider 401 responses without logging credentials or PII", async () => {
-    process.env.MP_ACCESS_TOKEN = "private-access-token";
-    process.env.MP_WEBHOOK_SECRET = "private-webhook-secret";
-    const log = jest.spyOn(console, "error").mockImplementation(() => {});
-    jest.spyOn(global, "fetch").mockResolvedValue(new Response(JSON.stringify({
-      error: "invalid_credentials",
-      message: "Unauthorized private-access-token buyer@example.com",
-    }), {
-      status: 401,
-      headers: { "x-request-id": "safe-request-id" },
+    expect(result.providerId).toBe("livepix-reference-1");
+    expect(result.pixPayload).toBe("https://checkout.livepix.gg/checkout-1");
+    expect(result.qrCodeDataUrl).toMatch(/^data:image\/png;base64,/);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "https://oauth.livepix.gg/oauth2/token", expect.objectContaining({
+      method: "POST",
+      body: expect.any(URLSearchParams),
     }));
+    const tokenBody = fetchMock.mock.calls[0][1]?.body as URLSearchParams;
+    expect(tokenBody.get("grant_type")).toBe("client_credentials");
+    expect(tokenBody.get("client_id")).toBe(`client-${serial}`);
+    expect(tokenBody.get("scope")).toContain("payments:write");
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "https://api.livepix.gg/v2/payments", expect.objectContaining({
+      method: "POST",
+      headers: expect.objectContaining({ Authorization: "Bearer private-token" }),
+    }));
+    const checkoutRequest = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+    expect(checkoutRequest).toEqual({
+      amount: 1250,
+      currency: "BRL",
+      redirectUrl: "https://gamerlucky.example/payment/local-payment-1",
+    });
+  });
 
-    await expect(createMercadoPagoPixOrder({
-      paymentId: "local-payment-401",
-      amountCents: 500,
-      description: "Test raffle",
-      payerEmail: "buyer@example.com",
-    })).rejects.toThrow("MERCADO_PAGO_PROVIDER_ERROR_401");
+  it("does not mint an OAuth token for every API request in the same process", async () => {
+    const fetchMock = jest.spyOn(global, "fetch")
+      .mockResolvedValueOnce(tokenResponse())
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { reference: "ref-1", redirectUrl: "https://checkout.livepix.gg/1" } }), { status: 201 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { reference: "ref-2", redirectUrl: "https://checkout.livepix.gg/2" } }), { status: 201 }));
 
+    await createLivePixPayment({ paymentId: "local-1", amountCents: 100 });
+    await createLivePixPayment({ paymentId: "local-2", amountCents: 200 });
+
+    expect(fetchMock.mock.calls.filter(([url]) => url === "https://oauth.livepix.gg/oauth2/token")).toHaveLength(1);
+  });
+
+  it("rejects checkout URLs outside the official LivePix checkout host", async () => {
+    jest.spyOn(global, "fetch")
+      .mockResolvedValueOnce(tokenResponse())
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        data: { reference: "ref-unsafe", redirectUrl: "https://attacker.example/checkout" },
+      }), { status: 201 }));
+
+    await expect(createLivePixPayment({ paymentId: "local-payment", amountCents: 100 }))
+      .rejects.toThrow("LIVEPIX_INVALID_CHECKOUT_RESPONSE");
+  });
+
+  it("does not include secret provider response text in diagnostics", async () => {
+    const log = jest.spyOn(console, "error").mockImplementation(() => {});
+    jest.spyOn(global, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        message: "private-token private-secret buyer@example.com",
+      }), { status: 401 }));
+
+    await expect(createLivePixPayment({ paymentId: "local-payment", amountCents: 100 }))
+      .rejects.toThrow("LIVEPIX_PROVIDER_ERROR_401");
     const diagnostics = JSON.stringify(log.mock.calls);
-    expect(diagnostics).toContain("create_order");
+    expect(diagnostics).toContain("oauth");
     expect(diagnostics).toContain("401");
-    expect(diagnostics).toContain("invalid_credentials");
-    expect(diagnostics).toContain("safe-request-id");
-    expect(diagnostics).not.toContain("private-access-token");
-    expect(diagnostics).not.toContain("private-webhook-secret");
+    expect(diagnostics).not.toContain("private-token");
+    expect(diagnostics).not.toContain("private-secret");
     expect(diagnostics).not.toContain("buyer@example.com");
   });
-
-  it("cancels a provider Order with an idempotency key and server-only authorization", async () => {
-    process.env.MP_ACCESS_TOKEN = "private-access-token";
-    process.env.MP_WEBHOOK_SECRET = "private-webhook-secret";
-    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(new Response(JSON.stringify({
-      id: "mp-order-to-cancel",
-      external_reference: "local-payment-to-cancel",
-      status: "cancelled",
-    }), { status: 200 }));
-
-    const result = await cancelMercadoPagoOrder("mp-order-to-cancel");
-
-    expect(result.status).toBe("cancelled");
-    expect(fetchMock).toHaveBeenCalledWith(
-      "https://api.mercadopago.com/v1/orders/mp-order-to-cancel/cancel",
-      expect.objectContaining({
-        method: "POST",
-        headers: expect.objectContaining({
-          Authorization: "Bearer private-access-token",
-          "X-Idempotency-Key": expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
-        }),
-      }),
-    );
-  });
 });
 
-describe("Mercado Pago configuration readiness", () => {
-  const originalAccessToken = process.env.MP_ACCESS_TOKEN;
-  const originalWebhookSecret = process.env.MP_WEBHOOK_SECRET;
+describe("LivePix payment verification", () => {
+  const originalEnvironment = {
+    clientId: process.env.LIVEPIX_CLIENT_ID,
+    clientSecret: process.env.LIVEPIX_CLIENT_SECRET,
+    appUrl: process.env.APP_URL,
+  };
+
+  beforeEach(() => {
+    testCredentialId += 1;
+    process.env.LIVEPIX_CLIENT_ID = `verification-client-${testCredentialId}`;
+    process.env.LIVEPIX_CLIENT_SECRET = `verification-secret-${testCredentialId}`;
+    process.env.APP_URL = "https://gamerlucky.example";
+  });
 
   afterEach(() => {
-    if (originalAccessToken === undefined) delete process.env.MP_ACCESS_TOKEN;
-    else process.env.MP_ACCESS_TOKEN = originalAccessToken;
-    if (originalWebhookSecret === undefined) delete process.env.MP_WEBHOOK_SECRET;
-    else process.env.MP_WEBHOOK_SECRET = originalWebhookSecret;
+    jest.restoreAllMocks();
+    if (originalEnvironment.clientId === undefined) delete process.env.LIVEPIX_CLIENT_ID;
+    else process.env.LIVEPIX_CLIENT_ID = originalEnvironment.clientId;
+    if (originalEnvironment.clientSecret === undefined) delete process.env.LIVEPIX_CLIENT_SECRET;
+    else process.env.LIVEPIX_CLIENT_SECRET = originalEnvironment.clientSecret;
+    if (originalEnvironment.appUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = originalEnvironment.appUrl;
   });
 
-  it("reports only the names of missing or blank variables", () => {
-    process.env.MP_ACCESS_TOKEN = "private-access-token";
-    process.env.MP_WEBHOOK_SECRET = "  ";
+  it("reads a received payment by reference and confirms it through the payment details endpoint", async () => {
+    jest.spyOn(global, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "verification-token", expires_in: 3600 }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        data: [{ id: "provider-payment-1", reference: "local-payment-1", amount: 1250, currency: "BRL" }],
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        data: { id: "provider-payment-1", reference: "local-payment-1", amount: 1250, currency: "BRL" },
+      }), { status: 200 }));
 
-    expect(getMercadoPagoReadiness()).toEqual({
-      ready: false,
-      missingEnvironmentVariables: ["MP_WEBHOOK_SECRET"],
+    await expect(findReceivedLivePixPayment("local-payment-1")).resolves.toEqual({
+      id: "provider-payment-1",
+      reference: "local-payment-1",
+      amount: 1250,
+      currency: "BRL",
     });
   });
 
-  it("requires both the access token and webhook secret before enabling payment", () => {
-    process.env.MP_ACCESS_TOKEN = "private-access-token";
-    process.env.MP_WEBHOOK_SECRET = "private-webhook-secret";
-
-    expect(getMercadoPagoReadiness()).toEqual({ ready: true, missingEnvironmentVariables: [] });
-  });
-
-  it("reports both required variable names when neither is available", () => {
-    delete process.env.MP_ACCESS_TOKEN;
-    delete process.env.MP_WEBHOOK_SECRET;
-
-    expect(getMercadoPagoReadiness()).toEqual({
-      ready: false,
-      missingEnvironmentVariables: ["MP_ACCESS_TOKEN", "MP_WEBHOOK_SECRET"],
-    });
-  });
-
-  it("allows safe provider cancellation with an access token while keeping payment creation disabled without webhook secret", () => {
-    process.env.MP_ACCESS_TOKEN = "private-access-token";
-    delete process.env.MP_WEBHOOK_SECRET;
-
-    expect(getMercadoPagoApiReadiness()).toEqual({ ready: true, missingEnvironmentVariables: [] });
-    expect(isMercadoPagoApiConfigured()).toBe(true);
-    expect(getMercadoPagoReadiness()).toEqual({
-      ready: false,
-      missingEnvironmentVariables: ["MP_WEBHOOK_SECRET"],
-    });
-  });
-});
-
-describe("Mercado Pago webhook signature", () => {
-  it("verifies the documented HMAC manifest and rejects altered or stale signatures", () => {
-    const secret = "test-webhook-secret";
-    const now = 1_700_000_000_000;
-    const timestamp = String(Math.floor(now / 1000));
-    const manifest = `id:order-123;request-id:req-123;ts:${timestamp};`;
-    const signature = createHmac("sha256", secret).update(manifest).digest("hex");
-    const input = {
-      signature: `ts=${timestamp},v1=${signature}`,
-      requestId: "req-123",
-      dataId: "ORDER-123",
-      secret,
-      now,
+  it("validates a payment event only as an untrusted trigger and checks exact account/payment fields", async () => {
+    const event = {
+      userId: "livepix-user",
+      clientId: "livepix-app",
+      event: "new",
+      resource: { id: "provider-id", reference: "local-payment", type: "payment" },
     };
-
-    expect(verifyMercadoPagoWebhook(input)).toBe(true);
-    expect(verifyMercadoPagoWebhook({ ...input, requestId: "other-request" })).toBe(false);
-    expect(verifyMercadoPagoWebhook({ ...input, now: now + 6 * 60 * 1000 })).toBe(false);
-    expect(verifyMercadoPagoWebhook({ ...input, signature: `ts=${timestamp},v1=invalid` })).toBe(false);
+    expect(parseLivePixPaymentEvent(event)).toEqual({
+      userId: "livepix-user",
+      clientId: "livepix-app",
+      paymentId: "provider-id",
+      reference: "local-payment",
+    });
+    expect(parseLivePixPaymentEvent({ ...event, event: "unknown" })).toBeNull();
+    expect(parseLivePixPaymentEvent({ ...event, resource: { ...event.resource, type: "message" } })).toBeNull();
+    expect(livePixPaymentMatches({
+      id: "provider-id", reference: "local-payment", amount: 1250, currency: "BRL",
+    }, "local-payment", 1250)).toBe(true);
+    expect(livePixPaymentMatches({
+      id: "provider-id", reference: "local-payment", amount: 1249, currency: "BRL",
+    }, "local-payment", 1250)).toBe(false);
   });
-});
 
-describe("Mercado Pago Order state", () => {
-  it("accepts only an accredited processed Pix transaction with the expected total", () => {
-    const order = {
-      id: "order-123",
-      status: "processed",
-      status_detail: "accredited",
-      transactions: {
-        payments: [{
-          amount: "12.50",
-          status: "processed",
-          status_detail: "accredited",
-        }],
-      },
-    };
-    expect(isMercadoPagoOrderPaid(order, 1250)).toBe(true);
-    expect(isMercadoPagoOrderPaid(order, 1249)).toBe(false);
-    expect(isMercadoPagoOrderPaid({
-      ...order,
-      transactions: { payments: [{ ...order.transactions.payments[0], status: "pending" }] },
-    }, 1250)).toBe(false);
+  it("reports missing configuration names and only accepts the LivePix hosted checkout origin", () => {
+    expect(isLivePixCheckoutUrl("https://checkout.livepix.gg/ref")).toBe(true);
+    expect(isLivePixCheckoutUrl("javascript:alert(1)")).toBe(false);
+    expect(isLivePixCheckoutUrl("https://example.com/ref")).toBe(false);
+
+    delete process.env.LIVEPIX_CLIENT_SECRET;
+    expect(getLivePixReadiness()).toEqual({
+      ready: false,
+      missingEnvironmentVariables: ["LIVEPIX_CLIENT_SECRET"],
+    });
+  });
+
+  it("gets payment details using the server-only bearer token", async () => {
+    const fetchMock = jest.spyOn(global, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "api-token", expires_in: 3600 }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        data: { id: "provider-id", reference: "local-id", amount: 700, currency: "BRL" },
+      }), { status: 200 }));
+    await expect(getLivePixPayment("provider-id")).resolves.toEqual({
+      id: "provider-id", reference: "local-id", amount: 700, currency: "BRL",
+    });
+    expect(fetchMock.mock.calls[1][0]).toBe("https://api.livepix.gg/v2/payments/provider-id");
+    expect(fetchMock.mock.calls[1][1]?.headers).toEqual(expect.objectContaining({ Authorization: "Bearer api-token" }));
   });
 });

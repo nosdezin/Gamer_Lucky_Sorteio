@@ -4,11 +4,12 @@ import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { errorResponse } from "@/lib/http";
 import {
-  cancelMercadoPagoOrder,
-  createMercadoPagoPixOrder,
-  getMercadoPagoReadiness,
-  isMercadoPagoConfigured,
-  isMercadoPagoOrderPaid,
+  createLivePixPayment,
+  getLivePixReadiness,
+  isLivePixConfigured,
+  isLivePixCreationPending,
+  LIVEPIX_PAYMENT_CREATING,
+  LivePixApiError,
 } from "@/lib/payments";
 
 type PendingEntry = {
@@ -17,16 +18,12 @@ type PendingEntry = {
   status: "PENDING" | "PAID";
   paymentId: string | null;
   raffle: { id: string; title: string; priceCents: number };
-  paymentBatch: { id: string; amountCents: number; status: string; providerId: string | null; pixPayload: string | null; qrCodeDataUrl: string | null } | null;
-  payment: { id: string; amountCents: number; status: string; providerId: string | null; pixPayload: string | null; qrCodeDataUrl: string | null; entryId: string | null } | null;
+  paymentBatch: { id: string; amountCents: number; status: string; provider: string | null; providerId: string | null; pixPayload: string | null; qrCodeDataUrl: string | null } | null;
+  payment: { id: string; amountCents: number; status: string; provider: string | null; providerId: string | null; pixPayload: string | null; qrCodeDataUrl: string | null; entryId: string | null } | null;
 };
 
 function linkedPayment(entry: PendingEntry) {
   return entry.paymentBatch ?? entry.payment;
-}
-
-function orderTotalMatches(orderTotal: string | undefined, amountCents: number) {
-  return orderTotal === (amountCents / 100).toFixed(2);
 }
 
 async function getPendingEntries(userId: string) {
@@ -37,44 +34,33 @@ async function getPendingEntries(userId: string) {
   }) as Promise<PendingEntry[]>;
 }
 
-async function confirmPaidOrder(paymentId: string, order: Awaited<ReturnType<typeof cancelMercadoPagoOrder>>) {
-  const payment = await db.payment.findUnique({
-    where: { id: paymentId },
-    include: { entries: true, entry: true },
-  });
-  if (!payment || payment.status !== "PENDING" || payment.providerId !== order.id ||
-      order.external_reference !== payment.id || !orderTotalMatches(order.total_amount, payment.amountCents) ||
-      !isMercadoPagoOrderPaid(order, payment.amountCents)) {
-    return false;
-  }
-  await db.$transaction(async (transaction) => {
-    const updated = await transaction.payment.updateMany({
-      where: { id: payment.id, status: "PENDING" },
-      data: { status: "PAID" },
-    });
-    if (!updated.count) return;
-    await transaction.entry.updateMany({
-      where: { paymentId: payment.id, status: "PENDING" },
-      data: { status: "PAID" },
-    });
-    if (payment.entryId) {
-      await transaction.entry.updateMany({
-        where: { id: payment.entryId, status: "PENDING" },
-        data: { status: "PAID" },
-      });
-    }
-  });
-  return true;
+function reusableLivePixPayment(entries: PendingEntry[], payments: NonNullable<ReturnType<typeof linkedPayment>>[], total: number) {
+  return payments.length === 1 &&
+    payments[0].status === "PENDING" &&
+    payments[0].provider === "LIVEPIX" &&
+    Boolean(payments[0].providerId && !isLivePixCreationPending(payments[0].providerId)) &&
+    Boolean(payments[0].pixPayload && payments[0].qrCodeDataUrl) &&
+    payments[0].amountCents === total &&
+    entries.every((entry) => linkedPayment(entry)?.id === payments[0].id);
+}
+
+function paymentCreationConflict(payments: NonNullable<ReturnType<typeof linkedPayment>>[]) {
+  return payments.some((payment) => {
+    if (payment.status !== "PENDING" || !payment.providerId) return false;
+    return payment.provider !== "LIVEPIX" || isLivePixCreationPending(payment.providerId) ||
+      !payment.pixPayload || !payment.qrCodeDataUrl;
+  }) || payments.filter((payment) => payment.status === "PENDING" && payment.providerId).length > 1;
 }
 
 export async function POST() {
+  let claimedPaymentId: string | null = null;
   try {
     const user = await requireUser();
-    if (!isMercadoPagoConfigured()) {
-      const readiness = getMercadoPagoReadiness();
+    if (!isLivePixConfigured()) {
+      const readiness = getLivePixReadiness();
       return NextResponse.json({
         error: `Pagamento indisponível: configure ${readiness.missingEnvironmentVariables.join(" e ")} no servidor.`,
-        code: "MERCADO_PAGO_NOT_CONFIGURED",
+        code: "LIVEPIX_NOT_CONFIGURED",
         missingEnvironmentVariables: readiness.missingEnvironmentVariables,
       }, { status: 503 });
     }
@@ -85,51 +71,20 @@ export async function POST() {
     }
     const initialTotal = initialEntries.reduce((sum, entry) => sum + entry.raffle.priceCents, 0);
     if (initialTotal < 100) {
-      return NextResponse.json({ error: "O total pendente precisa ser de pelo menos R$ 1,00 para gerar um Pix." }, { status: 400 });
+      return NextResponse.json({ error: "O total pendente precisa ser de pelo menos R$ 1,00 para gerar um checkout." }, { status: 400 });
     }
-
     const initialPayments = [...new Map(initialEntries
       .map(linkedPayment)
       .filter((payment): payment is NonNullable<typeof payment> => Boolean(payment))
       .map((payment) => [payment.id, payment])).values()];
 
-    if (initialPayments.length === 1 && initialPayments[0].status === "PENDING" &&
-        initialEntries.every((entry) => linkedPayment(entry)?.id === initialPayments[0].id) &&
-        initialPayments[0].amountCents === initialTotal &&
-        initialPayments[0].providerId && initialPayments[0].pixPayload && initialPayments[0].qrCodeDataUrl) {
+    if (reusableLivePixPayment(initialEntries, initialPayments, initialTotal)) {
       return NextResponse.json({ paymentId: initialPayments[0].id, reused: true });
     }
-
-    const cancelledPaymentIds: string[] = [];
-    for (const payment of initialPayments) {
-      if (payment.status !== "PENDING" || !payment.providerId) continue;
-      try {
-        const order = await cancelMercadoPagoOrder(payment.providerId);
-        if (order.external_reference !== payment.id || order.id !== payment.providerId) {
-          return NextResponse.json({ error: "Não foi possível reconciliar uma cobrança pendente. Atualize o painel e tente novamente." }, { status: 409 });
-        }
-        if (["canceled", "cancelled"].includes(order.status ?? "")) {
-          cancelledPaymentIds.push(payment.id);
-          continue;
-        }
-        if (orderTotalMatches(order.total_amount, payment.amountCents) && isMercadoPagoOrderPaid(order, payment.amountCents)) {
-          await confirmPaidOrder(payment.id, order);
-          return NextResponse.json({ error: "Uma das cobranças já foi paga. O painel foi atualizado; confira seus números confirmados." }, { status: 409 });
-        }
-        console.warn("Mercado Pago order could not be consolidated.", {
-          operation: "cancel_before_consolidation",
-          paymentId: payment.id,
-          providerStatus: order.status ?? "unknown",
-        });
-        return NextResponse.json({ error: "Uma cobrança existente não pode ser cancelada agora. Atualize o painel e tente novamente." }, { status: 409 });
-      } catch (error) {
-        console.error("Could not cancel an existing Order before consolidating pending payments.", {
-          operation: "cancel_before_consolidation",
-          paymentId: payment.id,
-          errorType: error instanceof Error && error.name === "AbortError" ? "timeout" : "request_failed",
-        });
-        return NextResponse.json({ error: "Não foi possível cancelar uma cobrança antiga para consolidar os pagamentos. Nenhum novo Pix foi criado." }, { status: 502 });
-      }
+    if (paymentCreationConflict(initialPayments)) {
+      return NextResponse.json({
+        error: "Há uma solicitação de pagamento que não pode ser cancelada ou reconciliada automaticamente. Atualize o painel ou contate o suporte; não será criada outra cobrança.",
+      }, { status: 409 });
     }
 
     const reservation = await db.$transaction(async (transaction) => {
@@ -141,26 +96,28 @@ export async function POST() {
       if (!currentEntries.length) throw new Error("PENDING_PAYMENT_CHANGED");
 
       const currentTotal = currentEntries.reduce((sum, entry) => sum + entry.raffle.priceCents, 0);
+      if (currentTotal < 100) throw new Error("PENDING_PAYMENT_BELOW_MINIMUM");
       const currentPayments = [...new Map(currentEntries
         .map(linkedPayment)
         .filter((payment): payment is NonNullable<typeof payment> => Boolean(payment))
         .map((payment) => [payment.id, payment])).values()];
 
-      if (currentPayments.length === 1 && currentPayments[0].status === "PENDING" &&
-          currentEntries.every((entry) => linkedPayment(entry)?.id === currentPayments[0].id) &&
-          currentPayments[0].amountCents === currentTotal) {
-        return { paymentId: currentPayments[0].id, amountCents: currentTotal, entries: currentEntries, reused: true };
+      if (reusableLivePixPayment(currentEntries, currentPayments, currentTotal)) {
+        return { paymentId: currentPayments[0].id, amountCents: currentTotal, reused: true };
       }
-
-      const hasUncancelledProviderOrder = currentPayments.some((payment) =>
-        payment.status === "PENDING" && payment.providerId && !cancelledPaymentIds.includes(payment.id),
-      );
-      if (hasUncancelledProviderOrder) throw new Error("PENDING_PAYMENT_CHANGED");
+      if (paymentCreationConflict(currentPayments)) throw new Error("LIVEPIX_PAYMENT_NOT_CANCELLABLE");
 
       const entryIds = currentEntries.map((entry) => entry.id);
       const priorPaymentIds = currentPayments.map((payment) => payment.id);
-      const payment = await transaction.payment.create({ data: { amountCents: currentTotal, userId: user.id } });
-      const attachableEntries = await transaction.entry.updateMany({
+      const payment = await transaction.payment.create({
+        data: {
+          amountCents: currentTotal,
+          userId: user.id,
+          provider: "LIVEPIX",
+          providerId: LIVEPIX_PAYMENT_CREATING,
+        },
+      });
+      const attached = await transaction.entry.updateMany({
         where: {
           id: { in: entryIds },
           userId: user.id,
@@ -172,7 +129,7 @@ export async function POST() {
         },
         data: { paymentId: payment.id },
       });
-      if (attachableEntries.count !== entryIds.length) throw new Error("PENDING_PAYMENT_CHANGED");
+      if (attached.count !== entryIds.length) throw new Error("PENDING_PAYMENT_CHANGED");
 
       if (priorPaymentIds.length) {
         await transaction.payment.updateMany({
@@ -180,37 +137,32 @@ export async function POST() {
           data: { status: "FAILED", entryId: null },
         });
       }
-      return { paymentId: payment.id, amountCents: currentTotal, entries: currentEntries, reused: false };
+      return { paymentId: payment.id, amountCents: currentTotal, reused: false };
     });
 
-    if (reservation.reused) {
-      const payment = await db.payment.findUnique({ where: { id: reservation.paymentId } });
-      if (payment?.providerId && payment.pixPayload && payment.qrCodeDataUrl) {
-        return NextResponse.json({ paymentId: reservation.paymentId, reused: true });
-      }
-    }
+    if (reservation.reused) return NextResponse.json({ paymentId: reservation.paymentId, reused: true });
+    claimedPaymentId = reservation.paymentId;
 
-    const titles = [...new Set(reservation.entries.map((entry) => entry.raffle.title))];
-    const numbers = reservation.entries.map((entry) => `#${entry.number}`).join(", ");
-    const charge = await createMercadoPagoPixOrder({
+    const charge = await createLivePixPayment({
       paymentId: reservation.paymentId,
       amountCents: reservation.amountCents,
-      description: `${titles.join(", ")} - números ${numbers}`,
-      payerEmail: user.email,
     });
     const saved = await db.payment.updateMany({
-      where: { id: reservation.paymentId, status: "PENDING" },
+      where: {
+        id: reservation.paymentId,
+        status: "PENDING",
+        provider: "LIVEPIX",
+        providerId: LIVEPIX_PAYMENT_CREATING,
+      },
       data: charge,
     });
     if (!saved.count) {
-      try {
-        await cancelMercadoPagoOrder(charge.providerId);
-      } catch {
-        console.error("Could not cancel an Order created for an already-cancelled local payment.", {
-          operation: "cancel_orphaned_order",
-        });
-      }
-      return NextResponse.json({ error: "A cobrança foi cancelada enquanto o Pix estava sendo criado." }, { status: 409 });
+      console.error("LivePix checkout was created but could not be attached to its local reservation.", {
+        operation: "persist_created_payment",
+      });
+      return NextResponse.json({
+        error: "A cobrança foi criada, mas não foi possível confirmar a reserva. Entre em contato com o suporte antes de tentar novamente.",
+      }, { status: 409 });
     }
     return NextResponse.json({ paymentId: reservation.paymentId });
   } catch (error) {
@@ -220,9 +172,31 @@ export async function POST() {
     if (error instanceof Error && error.message === "PENDING_PAYMENT_CHANGED") {
       return NextResponse.json({ error: "Seus pagamentos mudaram durante a operação. Atualize o painel e tente novamente." }, { status: 409 });
     }
-    if (error instanceof Error && error.message.startsWith("MERCADO_PAGO_PROVIDER_ERROR_")) {
+    if (error instanceof Error && error.message === "PENDING_PAYMENT_BELOW_MINIMUM") {
+      return NextResponse.json({ error: "O total pendente precisa ser de pelo menos R$ 1,00 para abrir o checkout." }, { status: 400 });
+    }
+    if (error instanceof Error && error.message === "LIVEPIX_PAYMENT_NOT_CANCELLABLE") {
       return NextResponse.json({
-        error: "O Mercado Pago recusou a solicitação de cobrança. Confira a configuração do access token e tente novamente.",
+        error: "Há uma solicitação de pagamento que não pode ser cancelada pelo LivePix. Ela continua reservada e não será substituída por outra cobrança.",
+      }, { status: 409 });
+    }
+    if (error instanceof LivePixApiError) {
+      if (error.status >= 400 && error.status < 500) {
+        if (claimedPaymentId) {
+          await db.payment.updateMany({
+            where: {
+              id: claimedPaymentId,
+              status: "PENDING",
+              provider: "LIVEPIX",
+              providerId: LIVEPIX_PAYMENT_CREATING,
+            },
+            data: { providerId: null },
+          });
+        }
+        return NextResponse.json({ error: "O LivePix recusou a solicitação. Confira a configuração da aplicação e tente novamente." }, { status: 502 });
+      }
+      return NextResponse.json({
+        error: "Não foi possível confirmar se o LivePix recebeu a solicitação. Os números continuam reservados para evitar uma cobrança duplicada; contate o suporte.",
       }, { status: 502 });
     }
     return errorResponse(error);
