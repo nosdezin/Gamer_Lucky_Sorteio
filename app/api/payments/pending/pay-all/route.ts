@@ -164,6 +164,7 @@ export async function POST(request: NextRequest) {
         data: {
           amountCents: currentTotal,
           userId: user.id,
+          raffleId: raffleId ?? currentEntries[0].raffle.id,
           provider: "STRIPE",
           providerId: STRIPE_PAYMENT_CREATING,
         },

@@ -113,4 +113,28 @@ describe("admin raffle action loading states", () => {
     expect(document.body.querySelector(".account-loading")).toBeNull();
     expect(mockRefresh).toHaveBeenCalledTimes(1);
   });
+
+  it("uses an accessible confirmation dialog before cancelling a raffle", async () => {
+    await act(async () => {
+      root.render(createElement(AdminPanel, { raffles }));
+    });
+    const cancelButton = [...container.querySelectorAll("button")]
+      .find((button) => button.textContent?.includes("Cancelar sorteio"));
+    expect(cancelButton).toBeDefined();
+
+    await act(async () => cancelButton!.click());
+    expect(container.querySelector('[role="alertdialog"][aria-modal="true"]')).not.toBeNull();
+    expect(container.textContent).toContain("Esta ação não pode ser desfeita");
+
+    const confirmButton = [...container.querySelectorAll("button")]
+      .find((button) => button.textContent?.includes("Confirmar cancelamento"));
+    await act(async () => confirmButton!.click());
+    expect((global.fetch as jest.Mock).mock.calls[0][0]).toBe("/api/admin/raffles/raffle-id");
+    await act(async () => {
+      resolveFetch?.({ ok: true, json: async () => ({ ok: true }) } as Response);
+    });
+
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(mockRefresh).toHaveBeenCalledTimes(1);
+  });
 });

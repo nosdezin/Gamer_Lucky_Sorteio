@@ -119,7 +119,7 @@ h1, h2, h3, p { margin-top: 0; }
 .badge-live { color: var(--green); background: color-mix(in srgb, var(--green) 11%, var(--surface)); }
 .raffle-card-content { min-height: 225px; padding: 16px 17px 18px; display: flex; flex: 1; flex-direction: column; }
 .raffle-card-content .eyebrow { margin-bottom: 3px; font-size: 9px; }
-.platform-badge { width: fit-content; margin-bottom: 7px; padding: 4px 8px; display: inline-flex; align-items: center; border: 1px solid color-mix(in srgb, var(--purple) 25%, var(--line)); border-radius: 5px; color: var(--purple); background: var(--lavender); font-size: 8px; font-weight: 900; letter-spacing: 1px; }
+.platform-badge { width: fit-content; margin-bottom: 7px; padding: 5px 9px; display: inline-flex; align-items: center; border: 1px solid color-mix(in srgb, var(--purple) 25%, var(--line)); border-radius: 5px; color: var(--purple); background: var(--lavender); font-size: 10px; font-weight: 900; letter-spacing: .5px; }
 .platform-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .platform-badges .platform-badge { margin: 0; }
 .platform-selector { min-width: 0; margin: 0; padding: 13px; border: 1px solid var(--line); border-radius: 10px; }
@@ -215,6 +215,9 @@ h1, h2, h3, p { margin-top: 0; }
 .pending-payments-controls { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 9px; }
 .pending-payments-controls .button { min-height: 37px; padding: 9px 13px; font-size: 10px; }
 .pending-payments-panel .form-error, .pending-payments-panel .success-message { grid-column: 1 / -1; margin: 0; }
+.reservation-deadline { margin-top: 6px !important; color: var(--text) !important; }
+.reservation-deadline strong { color: var(--purple); }
+.refund-button { grid-column: 1 / -1; justify-self: start; min-height: 36px; padding: 8px 13px; font-size: 11px; }
 .success-message { color: #26734d; font-size: 11px; }
 .payment-confirmed-banner { margin: 0 0 17px; padding: 13px 16px; display: flex; flex-direction: column; gap: 3px; border: 1px solid #b7e5cd; border-radius: 10px; background: #eaf8f0; color: #205a3c; }
 .payment-confirmed-banner strong { font-size: 13px; }
@@ -334,6 +337,13 @@ h1, h2, h3, p { margin-top: 0; }
 .profile-upload-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .profile-upload-actions label { display: flex; flex-direction: column; gap: 5px; font-size: 11px; font-weight: 700; }
 .profile-upload-actions input[type="file"] { max-width: 100%; font-size: 11px; }
+.confirm-dialog-backdrop { position: fixed; z-index: 1200; inset: 0; padding: 20px; display: grid; place-items: center; background: rgba(26, 18, 38, .56); backdrop-filter: blur(5px); }
+.confirm-dialog { width: min(460px, 100%); padding: 28px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); box-shadow: 0 24px 80px rgba(20, 10, 40, .25); text-align: center; outline: none; }
+.confirm-dialog-icon { width: 42px; height: 42px; margin: 0 auto 13px; display: grid; place-items: center; border: 1px solid color-mix(in srgb, var(--red) 30%, var(--line)); border-radius: 50%; color: var(--red); background: color-mix(in srgb, var(--red) 9%, var(--surface)); font-size: 20px; font-weight: 900; }
+.confirm-dialog h2 { margin: 0 0 8px; font-family: Manrope, sans-serif; font-size: 21px; }
+.confirm-dialog > p:not(.eyebrow):not(.form-error) { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.65; }
+.confirm-dialog-actions { margin-top: 21px; display: flex; justify-content: center; gap: 10px; }
+.button-danger-outline { border-color: color-mix(in srgb, var(--red) 40%, var(--line)); color: var(--red); }
 .remove-image-button { padding: 0; border: 0; background: transparent; }
 .raffle-upload-preview { width: min(100%, 560px); height: auto; aspect-ratio: 20 / 9; object-fit: cover; border: 1px solid var(--line); border-radius: 10px; }
 .admin-count { color: var(--muted); font-size: 11px; }

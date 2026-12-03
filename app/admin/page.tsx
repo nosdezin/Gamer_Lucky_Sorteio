@@ -37,6 +37,7 @@ export default async function AdminPage() {
       } : null,
       createdAt: raffle.createdAt.toISOString(),
       drawnAt: raffle.drawnAt?.toISOString() ?? null,
+      endsAt: raffle.endsAt?.toISOString() ?? null,
       paidCount: raffle.entries.filter((entry) => entry.status === "PAID").length,
       pendingCount: raffle.entries.filter((entry) => entry.status === "PENDING").length,
     };

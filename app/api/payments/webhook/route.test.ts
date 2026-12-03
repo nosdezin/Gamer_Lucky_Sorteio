@@ -35,8 +35,9 @@ describe("Stripe payment webhook", () => {
     providerId: "pi_123",
     status: "PENDING",
     entryId: null,
-    entries: [{ id: "entry-1" }, { id: "entry-2" }],
+    entries: [{ id: "entry-1", raffleId: "raffle-1" }, { id: "entry-2", raffleId: "raffle-1" }],
     entry: null,
+    raffleId: "raffle-1",
   };
 
   beforeEach(() => {
@@ -136,6 +137,7 @@ describe("Stripe payment webhook", () => {
     const paymentUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
     const entryDeleteMany = jest.fn();
     mockedDb.$transaction.mockImplementation(async (callback) => callback({
+      raffle: { findUnique: jest.fn().mockResolvedValue({ status: "OPEN" }) },
       payment: { updateMany: paymentUpdateMany },
       entry: { deleteMany: entryDeleteMany },
     }));
@@ -147,5 +149,58 @@ describe("Stripe payment webhook", () => {
     expect(entryDeleteMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ OR: [{ paymentId: "payment-1" }] }),
     }));
+  });
+
+  it("releases an entire paid batch only after Stripe confirms a complete refund", async () => {
+    jest.mocked(verifyStripeWebhook).mockResolvedValue({
+      id: "evt_refunded",
+      type: "charge.refunded",
+      data: { object: {
+        id: "ch_123", refunded: true, amount: 500, amount_refunded: 500, payment_intent: "pi_123",
+      } },
+    } as never);
+    const paymentUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const entryDeleteMany = jest.fn();
+    mockedDb.$transaction.mockImplementation(async (callback) => callback({
+      raffle: { findUnique: jest.fn().mockResolvedValue({ status: "OPEN" }) },
+      payment: { updateMany: paymentUpdateMany },
+      entry: { deleteMany: entryDeleteMany },
+    }));
+
+    const response = await POST(makeRequest());
+
+    expect(response.status).toBe(200);
+    expect(mockedDb.payment.findFirst).toHaveBeenCalledWith({
+      where: { provider: "STRIPE", providerId: "pi_123" },
+      include: { entries: { select: { raffleId: true } }, entry: { select: { raffleId: true } } },
+    });
+    expect(paymentUpdateMany).toHaveBeenCalledWith({
+      where: { id: "payment-1", status: { in: ["PAID", "REFUND_PENDING"] } },
+      data: { status: "REFUNDED" },
+    });
+    expect(entryDeleteMany).toHaveBeenCalledWith({
+      where: { paymentId: "payment-1", status: "PAID" },
+    });
+  });
+
+  it("does not release entries when the refund settlement loses a concurrent state change", async () => {
+    jest.mocked(verifyStripeWebhook).mockResolvedValue({
+      id: "evt_refunded_duplicate",
+      type: "charge.refunded",
+      data: { object: {
+        id: "ch_123", refunded: true, amount: 500, amount_refunded: 500, payment_intent: "pi_123",
+      } },
+    } as never);
+    const entryDeleteMany = jest.fn();
+    mockedDb.$transaction.mockImplementation(async (callback) => callback({
+      raffle: { findUnique: jest.fn().mockResolvedValue({ status: "OPEN" }) },
+      payment: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+      entry: { deleteMany: entryDeleteMany },
+    }));
+
+    const response = await POST(makeRequest());
+
+    expect(response.status).toBe(200);
+    expect(entryDeleteMany).not.toHaveBeenCalled();
   });
 });

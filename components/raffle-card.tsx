@@ -12,7 +12,6 @@ export function RaffleCard({ raffle }: { raffle: { id: string; title: string; pr
       </Link>
       <div className="raffle-card-content">
         <RafflePlatformBadges platforms={raffle.platforms} platform={raffle.platform} />
-        <p className="eyebrow game-eyebrow">CHAVE DE JOGO</p>
         <h3 title={raffle.prize}>{raffle.prize}</h3>
         <p className="raffle-card-title" title={raffle.title}>{raffle.title}</p>
         <div className="raffle-card-meta"><span>{raffle.entries.length}/{raffle.entryLimit} números</span><strong>{price} <small>/ número</small></strong></div>

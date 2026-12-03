@@ -37,11 +37,15 @@ export async function POST(request: NextRequest) {
       prize: form.get("prize"),
       platform: form.get("platform"),
       platforms,
+      endsAt: form.get("endsAt") || null,
       priceCents: Number(form.get("priceCents")),
       entryLimit: Number(form.get("entryLimit")),
     };
     const parsed = raffleSchema.safeParse(body);
     if (!parsed.success) return NextResponse.json({ error: "Confira os dados do sorteio." }, { status: 400 });
+    if (parsed.data.endsAt && parsed.data.endsAt.getTime() <= Date.now()) {
+      return NextResponse.json({ error: "A data de encerramento precisa estar no futuro." }, { status: 400 });
+    }
 
     let image;
     try {

@@ -8,6 +8,8 @@ import { RaffleCard } from "@/components/raffle-card";
 import { EntryHistoryNumbers } from "@/components/entry-history-numbers";
 import { PendingPaymentsActions } from "@/components/pending-payments-actions";
 import { RafflePlatformBadges } from "@/components/raffle-platform-badges";
+import { expirePendingReservations } from "@/lib/reservations";
+import { RefundPaymentButton } from "@/components/refund-payment-button";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +18,7 @@ export default async function DashboardPage({ searchParams }: { searchParams?: P
   if (!user) redirect("/login");
   if (user.role === "ADMIN") redirect("/admin");
   if (!user.profileCompleted) redirect("/perfil?onboarding=1");
+  await expirePendingReservations(new Date(), { userId: user.id });
   const params = await searchParams;
   const entries = await db.entry.findMany({
     where: { userId: user.id },
@@ -53,11 +56,27 @@ export default async function DashboardPage({ searchParams }: { searchParams?: P
       const won = raffle.status === "DRAWN" && raffle.winnerUserId === user.id;
       const pendingForRaffle = group.entries.filter((entry) => entry.status === "PENDING");
       const pendingTotalCents = pendingForRaffle.reduce((sum) => sum + raffle.priceCents, 0);
+      const paymentDeadline = pendingForRaffle
+        .map((entry) => entry.expiresAt)
+        .filter((date): date is Date => date instanceof Date)
+        .sort((a, b) => a.getTime() - b.getTime())[0]?.toISOString() ?? null;
       const canCancelPendingEntries = pendingForRaffle.every((entry) => {
         const payment = entry.paymentBatch ?? entry.payment;
         return !payment?.providerId ||
           (payment.provider === "STRIPE" && payment.providerId !== "stripe:creating");
       });
+      const paidBatches = new Map<string, number>();
+      for (const entry of group.entries) {
+        const payment = entry.paymentBatch ?? entry.payment;
+        if (entry.status !== "PAID" || payment?.status !== "PAID" || payment.provider !== "STRIPE" || !payment.providerId) continue;
+        const paymentId = payment.id;
+        const linkedEntries = entries.filter((candidate) =>
+          candidate.paymentId === payment.id || candidate.paymentBatch?.id === payment.id ||
+          candidate.payment?.id === payment.id,
+        );
+        if (!linkedEntries.length || linkedEntries.some((candidate) => candidate.status !== "PAID" || candidate.raffleId !== raffle.id)) continue;
+        paidBatches.set(paymentId, linkedEntries.length);
+      }
       return <article key={raffle.id} className="entry-history-card">
         <Link href={`/sorteios/${raffle.id}`} className="entry-history-link" aria-label={`Ver sorteio ${raffle.title}${won ? ", você venceu" : ""}`}>
           {raffle.imageAssetId || raffle.imageUrl ? <Image className="entry-raffle-image" src={raffle.imageAssetId ? `/api/images/${raffle.imageAssetId}` : raffle.imageUrl!} alt="" width={76} height={54} unoptimized /> : <span className="entry-raffle-image entry-raffle-placeholder" aria-hidden="true">✦</span>}
@@ -68,11 +87,15 @@ export default async function DashboardPage({ searchParams }: { searchParams?: P
           label: `#${String(entry.number).padStart(2, "0")} · ${entry.status === "PAID" ? "Pago" : (entry.paymentBatch?.status ?? entry.payment?.status) === "FAILED" ? "Não pago" : "Pendente"}`,
           paid: entry.status === "PAID",
         }))} />
+        {raffle.status === "OPEN" && [...paidBatches].map(([paymentId, count]) => (
+          <RefundPaymentButton key={paymentId} paymentId={paymentId} entryCount={count} />
+        ))}
         {pendingForRaffle.length > 0 && <PendingPaymentsActions
           raffleId={raffle.id}
           entryCount={pendingForRaffle.length}
           totalCents={pendingTotalCents}
           canCancel={canCancelPendingEntries}
+          paymentDeadline={paymentDeadline}
         />}
       </article>;
     })}</div> : <div className="empty-card"><h3>Seus números vão aparecer aqui</h3><p>Escolha um jogo e dê o primeiro passo.</p></div>}

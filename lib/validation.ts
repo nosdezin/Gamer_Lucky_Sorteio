@@ -65,6 +65,7 @@ export const raffleSchema = z.object({
   prize: z.string().trim().min(2).max(160),
   platform: rafflePlatformSchema.optional(),
   platforms: z.array(rafflePlatformSchema).min(1).max(10).optional(),
+  endsAt: z.string().datetime().nullable().optional(),
   priceCents: z.number().int().min(0).max(100_000_000),
   entryLimit: z.number().int().min(2).max(500),
 }).superRefine((value, context) => {
@@ -76,7 +77,8 @@ export const raffleSchema = z.object({
   }
 }).transform((value) => {
   const platforms = value.platforms ?? [value.platform ?? "STEAM"];
-  return { ...value, platform: platforms[0], platforms };
+  const endsAt = value.endsAt ? new Date(value.endsAt) : null;
+  return { ...value, platform: platforms[0], platforms, endsAt };
 });
 
 const entryNumberSchema = z.number().int().min(1).max(500);

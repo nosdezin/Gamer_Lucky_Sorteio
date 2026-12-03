@@ -9,11 +9,13 @@ export function PendingPaymentsActions({
   entryCount,
   totalCents,
   canCancel,
+  paymentDeadline,
 }: {
   raffleId: string;
   entryCount: number;
   totalCents: number;
   canCancel: boolean;
+  paymentDeadline: string | null;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -79,6 +81,7 @@ export function PendingPaymentsActions({
       <p className="eyebrow">PAGAMENTO PENDENTE</p>
       <h2>{entryCount} {entryCount === 1 ? "número aguardando" : "números aguardando"}</h2>
       <p>Você pode pagar todos os números em um único checkout Stripe{canCancel ? " ou cancelar as reservas ainda não enviadas." : "."}</p>
+      {paymentDeadline && <p className="reservation-deadline">Pague até <strong>{new Date(paymentDeadline).toLocaleString("pt-BR")}</strong> para manter esses números reservados.</p>}
     </div>
     <div className="pending-payments-total"><span>Total a pagar</span><strong>{total}</strong></div>
     <div className="pending-payments-controls">

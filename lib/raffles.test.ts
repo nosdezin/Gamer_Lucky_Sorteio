@@ -16,6 +16,7 @@ describe("transactional raffle finalization", () => {
         findUnique: jest.fn().mockResolvedValue({ id: "raffle-1", status: "OPEN", entryLimit: 10 }),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      payment: { findFirst: jest.fn().mockResolvedValue(null) },
       entry: { findFirst: jest.fn().mockResolvedValue({ userId: "user-1" }) },
     } as unknown as Prisma.TransactionClient;
 
@@ -34,9 +35,23 @@ describe("transactional raffle finalization", () => {
         findUnique: jest.fn().mockResolvedValue({ id: "raffle-1", status: "OPEN", entryLimit: 10 }),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
+      payment: { findFirst: jest.fn().mockResolvedValue(null) },
       entry: { findFirst: jest.fn().mockResolvedValue(null) },
     } as unknown as Prisma.TransactionClient;
 
     await expect(drawRaffle(transaction, "raffle-1", "fixed", 4)).rejects.toThrow("Sorteio não encontrado ou já finalizado.");
+  });
+
+  it("does not finalize while a payment refund is being reconciled", async () => {
+    const transaction = {
+      raffle: {
+        findUnique: jest.fn().mockResolvedValue({ id: "raffle-1", status: "OPEN", entryLimit: 10 }),
+        updateMany: jest.fn(),
+      },
+      payment: { findFirst: jest.fn().mockResolvedValue({ id: "payment-1" }) },
+      entry: { findFirst: jest.fn() },
+    } as unknown as Prisma.TransactionClient;
+    await expect(drawRaffle(transaction, "raffle-1", "fixed", 4)).rejects.toThrow("reembolso");
+    expect(transaction.raffle.updateMany).not.toHaveBeenCalled();
   });
 });

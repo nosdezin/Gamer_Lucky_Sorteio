@@ -13,6 +13,14 @@ export async function drawRaffle(
 ) {
   const raffle = await transaction.raffle.findUnique({ where: { id: raffleId } });
   if (!raffle || raffle.status !== "OPEN") throw new Error("Sorteio não encontrado ou já finalizado.");
+  const refundInProgress = await transaction.payment.findFirst({
+    where: {
+      status: "REFUND_PENDING",
+      OR: [{ raffleId }, { entries: { some: { raffleId } } }],
+    },
+    select: { id: true },
+  });
+  if (refundInProgress) throw new Error("Aguarde a confirmação de um reembolso antes de finalizar este sorteio.");
   const number = mode === "random" ? chooseWinningNumber(raffle.entryLimit) : fixedNumber;
   if (!number || number < 1 || number > raffle.entryLimit) throw new Error("Número sorteado inválido.");
   const paidEntry = await transaction.entry.findFirst({

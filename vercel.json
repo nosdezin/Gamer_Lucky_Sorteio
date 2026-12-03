@@ -1,3 +1,9 @@
 {
-  "buildCommand": "npm run build:supabase"
+  "buildCommand": "npm run build:supabase",
+  "crons": [
+    {
+      "path": "/api/cron/expire-reservations",
+      "schedule": "*/15 * * * *"
+    }
+  ]
 }

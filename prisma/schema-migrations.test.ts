@@ -9,6 +9,8 @@ describe("Payment provider schema migration", () => {
   const migration = read("prisma/migrations/20261202220000_stripe_payments/migration.sql");
   const platformsMigration = read("prisma/migrations/20261202233000_raffle_platform_tags/migration.sql");
   const sqlitePlatformsMigration = read("prisma/sqlite-migrations/20261202233000_raffle_platform_tags.sql");
+  const lifecycleMigration = read("prisma/migrations/20261203000000_raffle_deadlines_refunds/migration.sql");
+  const sqliteLifecycleMigration = read("prisma/sqlite-migrations/20261203000000_raffle_deadlines_refunds.sql");
 
   it.each([
     ["SQLite", sqliteSchema],
@@ -49,6 +51,33 @@ describe("Payment provider schema migration", () => {
       expect(sql).toMatch(/WHEN "platform" = 'STEAM' THEN '\["STEAM"\]'/);
       expect(sql).toMatch(/ELSE '\["OTHER"\]'/);
       expect(sql).not.toMatch(/DROP COLUMN|DELETE FROM "Raffle"/i);
+    }
+  });
+
+  it.each([
+    ["SQLite", sqliteSchema],
+    ["PostgreSQL", postgresSchema],
+  ])("includes raffle/payment deadline and refund state fields in the %s schema", (_database, schema) => {
+    expect(schema).toMatch(/^\s*endsAt\s+DateTime\?/m);
+    expect(schema).toMatch(/^\s*expiresAt\s+DateTime\?/m);
+    expect(schema).toMatch(/^\s*expiredAt\s+DateTime\?/m);
+    expect(schema).toMatch(/^\s*raffleId\s+String\?/m);
+    expect(schema).toMatch(/^\s*CANCELLED$/m);
+    expect(schema).toMatch(/^\s*REFUND_PENDING$/m);
+    expect(schema).toMatch(/^\s*REFUNDED$/m);
+  });
+
+  it("adds deadline columns and refund states without destructive changes in either migration", () => {
+    expect(lifecycleMigration).toMatch(/ADD COLUMN "endsAt"/);
+    expect(lifecycleMigration).toMatch(/ADD COLUMN "expiresAt"/);
+    expect(lifecycleMigration).toMatch(/ADD COLUMN "expiredAt"/);
+    expect(lifecycleMigration).toMatch(/ADD VALUE IF NOT EXISTS 'REFUND_PENDING'/);
+    expect(sqliteLifecycleMigration).toMatch(/ADD COLUMN "endsAt"/);
+    expect(sqliteLifecycleMigration).toMatch(/ADD COLUMN "expiresAt"/);
+    for (const sql of [lifecycleMigration, sqliteLifecycleMigration]) {
+      expect(sql).toMatch(/UPDATE "Entry"/);
+      expect(sql).toMatch(/UPDATE "Payment"/);
+      expect(sql).not.toMatch(/DROP TABLE|DROP COLUMN|DELETE FROM/i);
     }
   });
 });

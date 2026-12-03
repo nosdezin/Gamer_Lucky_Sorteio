@@ -15,6 +15,7 @@ enum UserRole {
 enum RaffleStatus {
   OPEN
   DRAWN
+  CANCELLED
 }
 
 enum EntryStatus {
@@ -26,6 +27,8 @@ enum PaymentStatus {
   PENDING
   PAID
   FAILED
+  REFUND_PENDING
+  REFUNDED
 }
 
 model User {
@@ -57,6 +60,7 @@ model Raffle {
   priceCents   Int          @default(0)
   entryLimit   Int
   status       RaffleStatus @default(OPEN)
+  endsAt       DateTime?
   winnerNumber Int?
   winnerUserId String?
   createdAt    DateTime     @default(now())
@@ -83,6 +87,7 @@ model Entry {
   number    Int
   status    EntryStatus @default(PENDING)
   createdAt DateTime    @default(now())
+  expiresAt DateTime?
   raffle    Raffle      @relation(fields: [raffleId], references: [id], onDelete: Cascade)
   user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
   payment   Payment?    @relation("LegacyPayment")
@@ -97,6 +102,7 @@ model Entry {
 model Payment {
   id            String        @id @default(cuid())
   userId        String?
+  raffleId      String?
   entryId       String?       @unique
   provider      String?
   amountCents   Int
@@ -104,6 +110,7 @@ model Payment {
   providerId    String?
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
+  expiredAt     DateTime?
   user          User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
   entry         Entry?        @relation("LegacyPayment", fields: [entryId], references: [id], onDelete: Cascade)
   entries       Entry[]       @relation("EntryPaymentBatch")

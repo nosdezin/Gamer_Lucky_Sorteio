@@ -123,6 +123,7 @@ describe("Stripe payment service", () => {
       clientSecret: null,
       paymentId: "local-1",
       userId: "user-1",
+      succeededAt: null,
     };
     expect(stripePaymentMatches(intent, local)).toBe(true);
     expect(stripePaymentMatches({ ...intent, amount: 724 }, local)).toBe(false);

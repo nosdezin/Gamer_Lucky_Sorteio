@@ -43,7 +43,7 @@ function safeStripeCode(value: unknown) {
 
 export class StripePaymentError extends Error {
   constructor(
-    readonly operation: "create_payment_intent" | "retrieve_payment_intent" | "cancel_payment_intent",
+    readonly operation: "create_payment_intent" | "retrieve_payment_intent" | "cancel_payment_intent" | "refund_payment_intent",
     readonly statusCode: number | null,
     readonly code?: string,
   ) {
@@ -86,6 +86,7 @@ export type StripePaymentIntent = {
   clientSecret: string | null;
   paymentId: string | null;
   userId: string | null;
+  succeededAt: Date | null;
 };
 
 function mapPaymentIntent(intent: Stripe.PaymentIntent): StripePaymentIntent {
@@ -98,6 +99,9 @@ function mapPaymentIntent(intent: Stripe.PaymentIntent): StripePaymentIntent {
     clientSecret: intent.client_secret,
     paymentId: intent.metadata.paymentId || null,
     userId: intent.metadata.userId || null,
+    succeededAt: typeof intent.latest_charge === "object" && intent.latest_charge
+      ? new Date(intent.latest_charge.created * 1000)
+      : null,
   };
 }
 
@@ -126,7 +130,7 @@ export async function createStripePaymentIntent(input: {
 
 export async function getStripePaymentIntent(providerId: string) {
   return stripeOperation("retrieve_payment_intent", async (stripe) =>
-    mapPaymentIntent(await stripe.paymentIntents.retrieve(providerId)));
+    mapPaymentIntent(await stripe.paymentIntents.retrieve(providerId, { expand: ["latest_charge"] })));
 }
 
 export async function cancelStripePaymentIntent(providerId: string) {
@@ -134,6 +138,19 @@ export async function cancelStripePaymentIntent(providerId: string) {
     mapPaymentIntent(await stripe.paymentIntents.cancel(providerId, {}, {
       idempotencyKey: `gamer-lucky-cancel-${providerId}`,
     })));
+}
+
+export async function refundStripePaymentIntent(providerId: string, paymentId: string) {
+  return stripeOperation("refund_payment_intent", async (stripe) => {
+    const refund = await stripe.refunds.create({
+      payment_intent: providerId,
+      reason: "requested_by_customer",
+      metadata: { paymentId },
+    }, {
+      idempotencyKey: `gamer-lucky-refund-${paymentId}`,
+    });
+    return { id: refund.id, status: refund.status ?? "pending" };
+  });
 }
 
 export async function verifyStripeWebhook(rawBody: string, signature: string | null) {

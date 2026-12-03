@@ -70,6 +70,7 @@ describe("GET /api/payments/[id]/status", () => {
       clientSecret: "pi_123_secret_client",
       paymentId: "payment-1",
       userId: "player-1",
+      succeededAt: new Date(),
     });
     jest.mocked(stripePaymentMatches).mockReturnValue(true);
 

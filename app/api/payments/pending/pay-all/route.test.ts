@@ -46,7 +46,7 @@ const secondPendingEntry = {
   number: 9,
   status: "PENDING" as const,
   paymentId: "old-payment-2",
-  raffle: { id: "raffle-2", title: "Game Two", priceCents: 450 },
+  raffle: { id: "raffle-1", title: "Game One", priceCents: 300 },
   paymentBatch: { id: "old-payment-2", userId: "player-1", amountCents: 450, status: "PENDING", provider: null, providerId: null },
   payment: null,
 };
@@ -73,7 +73,7 @@ describe("POST /api/payments/pending/pay-all", () => {
     });
   });
 
-  it("consolidates pending entries across raffles using the server-calculated total", async () => {
+  it("consolidates pending entries for one raffle using the server-calculated total", async () => {
     const tx = {
       entry: {
         findMany: jest.fn().mockResolvedValue([firstPendingEntry, secondPendingEntry]),
@@ -93,14 +93,14 @@ describe("POST /api/payments/pending/pay-all", () => {
     expect(response.status).toBe(200);
     expect(body.paymentId).toBe("combined-payment");
     expect(tx.payment.create).toHaveBeenCalledWith({
-      data: { amountCents: 750, userId: "player-1", provider: "STRIPE", providerId: "stripe:creating" },
+      data: { amountCents: 600, userId: "player-1", raffleId: "raffle-1", provider: "STRIPE", providerId: "stripe:creating" },
     });
     expect(tx.entry.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ id: { in: ["entry-1", "entry-2"] }, status: "PENDING" }),
       data: { paymentId: "combined-payment" },
     }));
     expect(createStripePaymentIntent).toHaveBeenCalledWith({
-      paymentId: "combined-payment", userId: "player-1", amountCents: 750,
+      paymentId: "combined-payment", userId: "player-1", amountCents: 600,
     });
     expect(paymentModel.updateMany).toHaveBeenCalledWith({
       where: {
@@ -113,7 +113,7 @@ describe("POST /api/payments/pending/pay-all", () => {
     });
   });
 
-  it("cancels Stripe intents from separate raffle reservations before consolidating them", async () => {
+  it("cancels multiple Stripe intents from the same raffle before consolidating them", async () => {
     const activeEntries = [
       {
         ...firstPendingEntry,
@@ -133,23 +133,25 @@ describe("POST /api/payments/pending/pay-all", () => {
       .mockResolvedValueOnce(releasedEntries);
     jest.mocked(getStripePaymentIntent).mockImplementation(async (id) => ({
       id,
-      amount: id === "pi_old_1" ? 300 : 450,
+      amount: 300,
       amountReceived: 0,
       currency: "brl",
       status: "requires_payment_method",
       clientSecret: `${id}_secret`,
       paymentId: id === "pi_old_1" ? "old-payment-1" : "old-payment-2",
       userId: "player-1",
+      succeededAt: null,
     }));
     jest.mocked(cancelStripePaymentIntent).mockImplementation(async (id) => ({
       id,
-      amount: id === "pi_old_1" ? 300 : 450,
+      amount: 300,
       amountReceived: 0,
       currency: "brl",
       status: "canceled",
       clientSecret: null,
       paymentId: id === "pi_old_1" ? "old-payment-1" : "old-payment-2",
       userId: "player-1",
+      succeededAt: null,
     }));
     const tx = {
       entry: {
@@ -170,7 +172,7 @@ describe("POST /api/payments/pending/pay-all", () => {
     expect(getStripePaymentIntent).toHaveBeenCalledTimes(2);
     expect(cancelStripePaymentIntent).toHaveBeenCalledTimes(2);
     expect(createStripePaymentIntent).toHaveBeenCalledWith({
-      paymentId: "combined-payment", userId: "player-1", amountCents: 750,
+      paymentId: "combined-payment", userId: "player-1", amountCents: 600,
     });
   });
 
@@ -188,6 +190,7 @@ describe("POST /api/payments/pending/pay-all", () => {
       clientSecret: null,
       paymentId: "old-payment-1",
       userId: "player-1",
+      succeededAt: new Date(),
     });
 
     const response = await POST(request());

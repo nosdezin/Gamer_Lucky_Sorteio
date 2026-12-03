@@ -10,6 +10,7 @@ import {
 } from "@/lib/payments";
 
 jest.mock("@/lib/auth", () => ({ requireUser: jest.fn() }));
+jest.mock("@/lib/reservations", () => ({ expirePendingReservations: jest.fn() }));
 jest.mock("@/lib/db", () => ({
   db: {
     raffle: { findUnique: jest.fn() },
@@ -64,7 +65,7 @@ describe("POST /api/raffles/[id]/entries", () => {
         id: "raffle-id", status: "OPEN", entryLimit: 20, priceCents: 250, title: "Game giveaway",
       }) },
       payment: { create: jest.fn().mockResolvedValue({ id: "payment-id" }) },
-      entry: { createMany: jest.fn().mockResolvedValue({ count: 2 }) },
+      entry: { count: jest.fn().mockResolvedValue(0), createMany: jest.fn().mockResolvedValue({ count: 2 }) },
     };
     mockedDb.$transaction.mockImplementation(async (callback) => callback(transaction));
     jest.mocked(createStripePaymentIntent).mockResolvedValue({
@@ -80,7 +81,7 @@ describe("POST /api/raffles/[id]/entries", () => {
     expect(body.numbers).toEqual([3, 8]);
     expect(body.paymentId).toBe("payment-id");
     expect(transaction.payment.create).toHaveBeenCalledWith({
-      data: { amountCents: 500, userId: "player-id", provider: "STRIPE", providerId: "stripe:creating" },
+      data: { amountCents: 500, userId: "player-id", raffleId: "raffle-id", provider: "STRIPE", providerId: "stripe:creating" },
     });
     expect(createStripePaymentIntent).toHaveBeenCalledWith({
       paymentId: "payment-id", userId: "player-id", amountCents: 500,
@@ -97,7 +98,7 @@ describe("POST /api/raffles/[id]/entries", () => {
         id: "raffle-id", status: "OPEN", entryLimit: 20, priceCents: 250, title: "Game giveaway",
       }) },
       payment: { create: jest.fn().mockResolvedValue({ id: "payment-id" }) },
-      entry: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      entry: { count: jest.fn().mockResolvedValue(0), createMany: jest.fn().mockResolvedValue({ count: 1 }) },
     };
     mockedDb.$transaction.mockImplementation(async (callback) => callback(transaction));
     jest.mocked(createStripePaymentIntent).mockRejectedValue(new Error("network timeout"));
@@ -137,13 +138,31 @@ describe("POST /api/raffles/[id]/entries", () => {
         id: "raffle-id", status: "OPEN", entryLimit: 20, priceCents: 250, title: "Game giveaway",
       }) },
       payment: { create: jest.fn().mockResolvedValue({ id: "payment-id" }) },
-      entry: { createMany: jest.fn().mockRejectedValue(new Prisma.PrismaClientKnownRequestError("Unique", {
+      entry: { count: jest.fn().mockResolvedValue(0), createMany: jest.fn().mockRejectedValue(new Prisma.PrismaClientKnownRequestError("Unique", {
         code: "P2002", clientVersion: "test",
       })) },
     };
     mockedDb.$transaction.mockImplementation(async (callback) => callback(transaction));
     const response = await POST(request({ numbers: [5, 6] }), { params: Promise.resolve({ id: "raffle-id" }) });
     expect(response.status).toBe(409);
+    expect(createStripePaymentIntent).not.toHaveBeenCalled();
+  });
+
+  it("enforces the 35-number limit inside the reservation transaction", async () => {
+    const transaction = {
+      raffle: { findUnique: jest.fn().mockResolvedValue({
+        id: "raffle-id", status: "OPEN", entryLimit: 50, priceCents: 250, title: "Game giveaway",
+      }) },
+      entry: { count: jest.fn().mockResolvedValue(34), createMany: jest.fn() },
+      payment: { create: jest.fn() },
+    };
+    mockedDb.$transaction.mockImplementation(async (callback) => callback(transaction));
+
+    const response = await POST(request({ numbers: [5, 6] }), { params: Promise.resolve({ id: "raffle-id" }) });
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toContain("no máximo 35");
+    expect(transaction.payment.create).not.toHaveBeenCalled();
+    expect(transaction.entry.createMany).not.toHaveBeenCalled();
     expect(createStripePaymentIntent).not.toHaveBeenCalled();
   });
 });

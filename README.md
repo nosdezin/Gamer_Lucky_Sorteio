@@ -130,9 +130,9 @@ Esse erro significa que o código implantado consulta uma coluna que não existe
 | Tabela | Colunas |
 |---|---|
 | `User` | `id TEXT PK`, `name TEXT`, `email TEXT UNIQUE`, `passwordHash TEXT`, `role TEXT (USER/ADMIN)`, `instagramHandle TEXT NULL`, `xHandle TEXT NULL`, `profileCompleted BOOLEAN default false`, `avatarUrl TEXT NULL`, `avatarImageId TEXT UNIQUE NULL`, `createdAt TIMESTAMPTZ` |
-| `Raffle` | `id TEXT PK`, `title TEXT`, `description TEXT`, `prize TEXT`, `platform TEXT default STEAM`, `imageUrl TEXT NULL`, `imageAssetId TEXT UNIQUE NULL`, `priceCents INTEGER`, `entryLimit INTEGER`, `status TEXT (OPEN/DRAWN)`, `winnerNumber INTEGER NULL`, `winnerUserId TEXT NULL`, `createdAt TIMESTAMPTZ`, `drawnAt TIMESTAMPTZ NULL` |
-| `Entry` | `id TEXT PK`, `raffleId TEXT FK Raffle`, `userId TEXT FK User`, `paymentId TEXT NULL FK Payment` (lote novo), `number INTEGER`, `status TEXT (PENDING/PAID)`, `createdAt TIMESTAMPTZ`, UNIQUE `(raffleId,number)` |
-| `Payment` | `id TEXT PK`, `userId TEXT NULL FK User` (dono, preservado mesmo quando entrada é liberada), `entryId TEXT NULL UNIQUE FK Entry` (compatibilidade de cobranças antigas), `provider TEXT NULL`, `amountCents INTEGER` (total do lote), `status TEXT (PENDING/PAID/FAILED)`, `providerId TEXT NULL` (ID do PaymentIntent Stripe ou referência legada), `createdAt TIMESTAMPTZ`, `updatedAt TIMESTAMPTZ` |
+| `Raffle` | `id TEXT PK`, `title TEXT`, `description TEXT`, `prize TEXT`, `platform TEXT default STEAM`, `platforms TEXT` (lista serializada), `imageUrl TEXT NULL`, `imageAssetId TEXT UNIQUE NULL`, `priceCents INTEGER`, `entryLimit INTEGER`, `status TEXT (OPEN/DRAWN/CANCELLED)`, `endsAt TIMESTAMPTZ NULL`, `winnerNumber INTEGER NULL`, `winnerUserId TEXT NULL`, `createdAt TIMESTAMPTZ`, `drawnAt TIMESTAMPTZ NULL` |
+| `Entry` | `id TEXT PK`, `raffleId TEXT FK Raffle`, `userId TEXT FK User`, `paymentId TEXT NULL FK Payment` (lote novo), `number INTEGER`, `status TEXT (PENDING/PAID)`, `createdAt TIMESTAMPTZ`, `expiresAt TIMESTAMPTZ NULL`, UNIQUE `(raffleId,number)` |
+| `Payment` | `id TEXT PK`, `userId TEXT NULL FK User` (dono, preservado mesmo quando entrada é liberada), `raffleId TEXT NULL`, `entryId TEXT NULL UNIQUE FK Entry` (compatibilidade de cobranças antigas), `provider TEXT NULL`, `amountCents INTEGER` (total do lote), `status TEXT (PENDING/PAID/FAILED/REFUND_PENDING/REFUNDED)`, `providerId TEXT NULL` (ID do PaymentIntent Stripe ou referência legada), `expiredAt TIMESTAMPTZ NULL`, `createdAt TIMESTAMPTZ`, `updatedAt TIMESTAMPTZ` |
 | `PasswordResetChallenge` | `id TEXT PK`, `email TEXT`, `codeHash TEXT`, `requestIpHash TEXT`, `attemptCount INTEGER DEFAULT 0`, `expiresAt TIMESTAMPTZ`, `consumedAt TIMESTAMPTZ NULL`, `createdAt TIMESTAMPTZ` |
 | `ImageAsset` | `id TEXT PK`, `storagePath TEXT NOT NULL`, `mimeType TEXT NOT NULL`, `createdAt TIMESTAMPTZ` |
 
@@ -157,7 +157,7 @@ Use chaves de teste e webhook de teste juntos durante testes; use chaves live e 
 ### Configurar Stripe e Vercel
 
 1. Em Stripe Dashboard → **Developers → API keys**, copie as chaves do modo de teste para `STRIPE_SECRET_KEY` e `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`. Em **Settings → Payment methods**, confirme que cartão e Pix estão disponíveis/ativados para a conta.
-2. Em **Workbench → Webhooks → Create an event destination**, crie endpoint HTTPS `https://gamerlucky.vercel.app/api/payments/webhook`, formato **Snapshot**, e selecione somente `payment_intent.succeeded`, `payment_intent.canceled` e `payment_intent.payment_failed`. Copie o signing secret `whsec_...` para `STRIPE_WEBHOOK_SECRET`. Um endpoint de teste e um endpoint live têm signing secrets diferentes. Para desenvolvimento local, use Stripe CLI `stripe listen --forward-to localhost:3000/api/payments/webhook` e configure o segredo emitido pela CLI.
+2. Em **Workbench → Webhooks → Create an event destination**, crie endpoint HTTPS `https://gamerlucky.vercel.app/api/payments/webhook`, formato **Snapshot**, e selecione somente `payment_intent.succeeded`, `payment_intent.canceled`, `payment_intent.payment_failed` e `charge.refunded`. Copie o signing secret `whsec_...` para `STRIPE_WEBHOOK_SECRET`. Um endpoint de teste e um endpoint live têm signing secrets diferentes. Para desenvolvimento local, use Stripe CLI `stripe listen --forward-to localhost:3000/api/payments/webhook` e configure o segredo emitido pela CLI.
 3. Configure as três variáveis em Vercel **Production** e, se aplicável, **Preview**; Preview deve usar chaves e webhook test-mode. Configure em produção somente o conjunto live apropriado. `STRIPE_SECRET_KEY` e `STRIPE_WEBHOOK_SECRET` ficam server-only.
 4. Antes de publicar o novo código, faça backup e aplique as migrations Supabase pendentes com `npm run db:supabase:migrate` usando `DIRECT_URL`, uma única vez fora do build. A migration Stripe classifica pagamentos de provedores anteriores como `LEGACY` sem apagar IDs, entradas ou cobranças. Não cancele nem recrie automaticamente essas cobranças: reconcilie-as no provedor de origem.
 5. Faça redeploy após a migration e confira entregas de webhook no Stripe Workbench. Um redirect ou confirmação no navegador não liquida entradas: somente `payment_intent.succeeded` com assinatura válida, PaymentIntent recuperado na API e conferência de ID, metadata, BRL e valor atualiza a cobrança. Eventos duplicados/out-of-order são protegidos por atualização condicional de `PENDING`; eventos `payment_failed` não liberam números, pois o cliente ainda pode corrigir o meio de pagamento.
@@ -165,6 +165,24 @@ Use chaves de teste e webhook de teste juntos durante testes; use chaves live e 
 Cancelamento solicitado pelo usuário cancela primeiro o PaymentIntent na Stripe e só então libera as entradas, dentro de atualização condicional; se a Stripe não confirmar o cancelamento, as reservas permanecem. Pagamentos legados de outro provedor não são cancelados pela nova integração. Uma criação ambígua pode ser repetida usando a mesma chave idempotente por até 23 horas; depois disso, o sistema bloqueia a repetição automática porque a Stripe pode remover chaves após pelo menos 24 horas, e a cobrança exige reconciliação manual.
 
 Referências oficiais: [Pix com Payment Element](https://docs.stripe.com/payments/pix/accept-a-payment.md?payment-ui=elements), [criação de PaymentIntent](https://docs.stripe.com/api/payment_intents/create), [cancelamento de PaymentIntent](https://docs.stripe.com/api/payment_intents/cancel), [assinaturas de webhook](https://docs.stripe.com/webhooks/signature) e [idempotência](https://docs.stripe.com/api/idempotent_requests).
+
+## Prazos, limite de números e reembolsos
+
+Cada participante pode reservar até 35 números por sorteio, somando reservas pendentes e números pagos; o limite é revalidado dentro da transação do servidor. Reservas de pagamento vencem em até três dias, ou no horário de encerramento informado pelo administrador quando este ocorrer antes. O painel mostra o prazo por sorteio. Reservas vencidas só são liberadas depois de consultar a Stripe: intents ainda abertos são cancelados primeiro, pagamentos liquidados fora do prazo são reembolsados antes de liberar os números, e qualquer estado incerto mantém a reserva bloqueada. Assim, um pagamento tardio não toma um número que já foi atribuído a outra pessoa.
+
+O cron de Vercel está definido em `vercel.json` para executar `/api/cron/expire-reservations` a cada 15 minutos. Configure `CRON_SECRET` como segredo aleatório de pelo menos 32 caracteres nas variáveis da Vercel; a rota exige `Authorization: Bearer <CRON_SECRET>`. Confirme que o plano/projeto Vercel permite a frequência configurada. O dashboard, a página do sorteio e o fluxo de nova reserva também executam reconciliação lazy; isso é uma proteção adicional, não substitui o cron.
+
+O participante pode pedir reembolso de uma cobrança Stripe paga integralmente enquanto o sorteio continua `OPEN`. O botão informa que o reembolso cobre o lote inteiro daquela cobrança. Os números só são liberados após confirmação da Stripe; enquanto o reembolso estiver pendente, ficam protegidos e o sorteio não pode ser finalizado. Sorteios finalizados não aceitam novos pedidos. Não processe reembolsos manualmente no Dashboard Stripe para contornar essas regras: reembolsos externos não são um fluxo suportado pela aplicação.
+
+### Migration de prazos e reembolsos
+
+Antes de publicar esta versão, faça backup do banco Supabase, confirme que `_prisma_migrations` está alinhada com o banco e aplique `20261203000000_raffle_deadlines_refunds` **uma vez**, em execução controlada fora do build/deploy, usando `DIRECT_URL`:
+
+```sh
+npm run db:supabase:migrate
+```
+
+Essa migration adiciona `Raffle.endsAt`, `Entry.expiresAt`, `Payment.expiredAt` e `Payment.raffleId`, faz backfill de prazos para reservas pendentes, e adiciona status de sorteio cancelado e reembolso. Não rode `db:supabase:push`, não resete o banco e não execute migrations simultaneamente. Se o histórico e o schema divergirem, pare e faça reconciliação com backup antes de prosseguir. Em SQLite existente, faça backup e aplique uma vez `prisma/sqlite-migrations/20261203000000_raffle_deadlines_refunds.sql`; para banco local descartável, `npm run db:push` aplica o schema atual.
 
 ### Dados de cobranças antigas
 
