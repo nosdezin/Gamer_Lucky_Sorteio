@@ -3,9 +3,9 @@ import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { errorResponse } from "@/lib/http";
 import {
-  findReceivedLivePixPayment,
-  isLivePixCreationPending,
-  livePixPaymentMatches,
+  getStripePaymentIntent,
+  isStripeCreationPending,
+  stripePaymentMatches,
 } from "@/lib/payments";
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -23,37 +23,23 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       return NextResponse.json({ error: "Cobrança não encontrada." }, { status: 404 });
     }
 
-    if (payment.status === "PENDING" && payment.provider === "LIVEPIX" &&
-        payment.providerId && !isLivePixCreationPending(payment.providerId)) {
-      const receivedPayment = await findReceivedLivePixPayment(payment.providerId);
-      if (receivedPayment && livePixPaymentMatches(receivedPayment, payment.providerId, payment.amountCents)) {
-        await db.$transaction(async (transaction) => {
-          const changed = await transaction.payment.updateMany({
-            where: {
-              id: payment.id,
-              provider: "LIVEPIX",
-              providerId: receivedPayment.reference,
-              status: "PENDING",
-            },
-            data: { status: "PAID" },
-          });
-          if (!changed.count) return;
-          const entryIds = [
-            ...payment.entries.map((entry) => entry.id),
-            ...(payment.entry ? [payment.entry.id] : []),
-          ];
-          if (entryIds.length) {
-            await transaction.entry.updateMany({
-              where: { id: { in: entryIds }, status: "PENDING" },
-              data: { status: "PAID" },
-            });
-          }
-        });
-        const refreshed = await db.payment.findUnique({ where: { id: payment.id }, select: { status: true } });
-        return NextResponse.json({ status: refreshed?.status ?? payment.status });
-      }
+    if (payment.status !== "PENDING" || payment.provider !== "STRIPE" ||
+        !payment.providerId || isStripeCreationPending(payment.providerId)) {
+      return NextResponse.json({ status: payment.status });
     }
-    return NextResponse.json({ status: payment.status });
+
+    const intent = await getStripePaymentIntent(payment.providerId);
+    if (!stripePaymentMatches(intent, payment)) {
+      console.error("Stripe PaymentIntent did not match the local payment.", { operation: "status_reconciliation" });
+      return NextResponse.json({ error: "Não foi possível verificar esta cobrança." }, { status: 502 });
+    }
+    return NextResponse.json({
+      status: payment.status,
+      ...(payment.status === "PENDING" && intent.clientSecret &&
+        intent.status !== "succeeded" && intent.status !== "canceled"
+        ? { clientSecret: intent.clientSecret }
+        : {}),
+    });
   } catch (error) {
     return errorResponse(error);
   }

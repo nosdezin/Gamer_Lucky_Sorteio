@@ -4,11 +4,11 @@ import { requireUser } from "@/lib/auth";
 import { errorResponse } from "@/lib/http";
 import { db } from "@/lib/db";
 import {
-  createLivePixPayment,
-  getLivePixReadiness,
-  isLivePixConfigured,
-  LIVEPIX_PAYMENT_CREATING,
-  LivePixApiError,
+  createStripePaymentIntent,
+  getStripeReadiness,
+  isStripeConfigured,
+  STRIPE_PAYMENT_CREATING,
+  StripePaymentError,
 } from "@/lib/payments";
 import { entrySchema } from "@/lib/validation";
 
@@ -31,14 +31,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (raffle.priceCents > 0 && requestedAmountCents < 100) {
       return NextResponse.json({ error: "O valor total precisa ser de pelo menos R$ 1,00 para abrir o checkout." }, { status: 400 });
     }
-    if (raffle.priceCents > 0 && !isLivePixConfigured()) {
-      const readiness = getLivePixReadiness();
-      console.error("LivePix is not ready for new payments.", {
+    if (raffle.priceCents > 0 && !isStripeConfigured()) {
+      const readiness = getStripeReadiness();
+      console.error("Stripe is not ready for new payments.", {
         missingEnvironmentVariables: readiness.missingEnvironmentVariables,
       });
       return NextResponse.json({
         error: `Pagamento indisponível: configure ${readiness.missingEnvironmentVariables.join(" e ")} nas variáveis de ambiente da Vercel e faça um novo deploy. Nenhum número foi reservado.`,
-        code: "LIVEPIX_NOT_CONFIGURED",
+        code: "STRIPE_NOT_CONFIGURED",
         missingEnvironmentVariables: readiness.missingEnvironmentVariables,
       }, { status: 503 });
     }
@@ -55,8 +55,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           data: {
             amountCents: currentTotal,
             userId: user.id,
-            provider: "LIVEPIX",
-            providerId: LIVEPIX_PAYMENT_CREATING,
+            provider: "STRIPE",
+            providerId: STRIPE_PAYMENT_CREATING,
           },
         })
         : null;
@@ -75,34 +75,36 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const paymentId = reservation.paymentId;
     if (!paymentId) return NextResponse.json({ numbers }, { status: 201 });
     try {
-      const charge = await createLivePixPayment({
+      const charge = await createStripePaymentIntent({
         paymentId,
+        userId: user.id,
         amountCents: reservation.amountCents,
       });
       const saved = await db.payment.updateMany({
-        where: { id: paymentId, status: "PENDING", providerId: LIVEPIX_PAYMENT_CREATING },
-        data: charge,
+        where: { id: paymentId, status: "PENDING", provider: "STRIPE", providerId: STRIPE_PAYMENT_CREATING },
+        data: { providerId: charge.providerId },
       });
       if (!saved.count) {
-        console.error("LivePix checkout was created but could not be attached to its local reservation.", {
+        console.error("Stripe PaymentIntent was created but could not be attached to its local reservation.", {
           operation: "persist_created_payment",
         });
-        return NextResponse.json({ error: "A cobrança foi criada, mas não foi possível confirmar a reserva. Entre em contato com o suporte antes de tentar novamente." }, { status: 409 });
+        return NextResponse.json({ error: "A cobrança foi criada, mas não foi possível confirmar a reserva. Atualize o checkout antes de tentar novamente." }, { status: 409 });
       }
     } catch (error) {
-      if (error instanceof LivePixApiError && error.status >= 400 && error.status < 500) {
+      if (error instanceof StripePaymentError && error.statusCode !== null &&
+          error.statusCode >= 400 && error.statusCode < 500) {
         await db.payment.updateMany({
-          where: { id: paymentId, status: "PENDING", providerId: LIVEPIX_PAYMENT_CREATING },
+          where: { id: paymentId, status: "PENDING", provider: "STRIPE", providerId: STRIPE_PAYMENT_CREATING },
           data: { providerId: null },
         });
-        return NextResponse.json({ error: "O LivePix recusou a solicitação. Confira a configuração da aplicação e tente novamente.", paymentId }, { status: 502 });
+        return NextResponse.json({ error: "O Stripe recusou a solicitação. Confira se a conta está habilitada para cartão e Pix e tente novamente.", paymentId }, { status: 502 });
       }
-      console.error("LivePix checkout creation could not be confirmed.", {
+      console.error("Stripe PaymentIntent creation could not be confirmed.", {
         operation: "create_payment",
         ambiguousProviderResult: true,
       });
       return NextResponse.json({
-        error: "Não foi possível confirmar se o LivePix recebeu a solicitação. Seus números continuam reservados para evitar uma cobrança duplicada; entre em contato com o suporte.",
+        error: "Não foi possível confirmar se o Stripe recebeu a solicitação. Seus números continuam reservados; tente abrir novamente o mesmo checkout antes de fazer outra solicitação.",
         paymentId,
       }, { status: 502 });
     }

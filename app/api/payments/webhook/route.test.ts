@@ -1,63 +1,67 @@
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/payments/webhook/route";
 import { db } from "@/lib/db";
-import { getLivePixAccountId, getLivePixPayment, livePixPaymentMatches, parseLivePixPaymentEvent } from "@/lib/payments";
+import { getStripePaymentIntent, stripePaymentMatches, verifyStripeWebhook } from "@/lib/payments";
 
-jest.mock("@/lib/db", () => ({ db: { payment: { findFirst: jest.fn() }, $transaction: jest.fn() } }));
+jest.mock("@/lib/db", () => ({
+  db: { payment: { findFirst: jest.fn() }, $transaction: jest.fn() },
+}));
 jest.mock("@/lib/payments", () => ({
-  getLivePixAccountId: jest.fn(),
-  getLivePixPayment: jest.fn(),
-  livePixPaymentMatches: jest.fn(),
-  parseLivePixPaymentEvent: jest.fn(),
+  getStripePaymentIntent: jest.fn(),
+  stripePaymentMatches: jest.fn(),
+  verifyStripeWebhook: jest.fn(),
 }));
 
-describe("LivePix payment webhook", () => {
-  const mockedDb = db as unknown as { payment: { findFirst: jest.Mock }; $transaction: jest.Mock };
-  const originalClientId = process.env.LIVEPIX_CLIENT_ID;
+describe("Stripe payment webhook", () => {
+  const mockedDb = db as unknown as {
+    payment: { findFirst: jest.Mock };
+    $transaction: jest.Mock;
+  };
+  const intent = {
+    id: "pi_123",
+    amount: 500,
+    amountReceived: 500,
+    currency: "brl",
+    status: "succeeded",
+    clientSecret: null,
+    paymentId: "payment-1",
+    userId: "player-1",
+  };
+  const localPayment = {
+    id: "payment-1",
+    userId: "player-1",
+    amountCents: 500,
+    provider: "STRIPE",
+    providerId: "pi_123",
+    status: "PENDING",
+    entryId: null,
+    entries: [{ id: "entry-1" }, { id: "entry-2" }],
+    entry: null,
+  };
 
   beforeEach(() => {
     jest.clearAllMocks();
-    process.env.LIVEPIX_CLIENT_ID = "app-client-id";
-    jest.mocked(parseLivePixPaymentEvent).mockReturnValue({
-      userId: "livepix-user-id",
-      clientId: "app-client-id",
-      paymentId: "provider-payment-id",
-      reference: "livepix-reference",
-    });
-    jest.mocked(getLivePixAccountId).mockResolvedValue("livepix-user-id");
-    jest.mocked(getLivePixPayment).mockResolvedValue({
-      id: "provider-payment-id",
-      reference: "livepix-reference",
-      amount: 500,
-      currency: "BRL",
-    });
-    jest.mocked(livePixPaymentMatches).mockReturnValue(true);
+    jest.spyOn(console, "warn").mockImplementation(() => {});
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    jest.mocked(verifyStripeWebhook).mockResolvedValue({
+      id: "evt_1",
+      type: "payment_intent.succeeded",
+      data: { object: { id: "pi_123" } },
+    } as never);
+    jest.mocked(getStripePaymentIntent).mockResolvedValue(intent as never);
+    jest.mocked(stripePaymentMatches).mockReturnValue(true);
+    mockedDb.payment.findFirst.mockResolvedValue(localPayment);
   });
 
-  afterEach(() => {
-    jest.restoreAllMocks();
-    if (originalClientId === undefined) delete process.env.LIVEPIX_CLIENT_ID;
-    else process.env.LIVEPIX_CLIENT_ID = originalClientId;
-  });
-
-  function makeRequest(body: unknown = { event: "new" }) {
+  function makeRequest(raw = '{"id":"evt_1"}') {
     return new NextRequest("https://gamerlucky.example/api/payments/webhook", {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+      headers: { "content-type": "application/json", "stripe-signature": "t=1,v1=signed" },
+      body: raw,
     });
   }
 
-  it("uses the callback only as a trigger and verifies the payment with LivePix before confirming the batch", async () => {
-    mockedDb.payment.findFirst.mockResolvedValue({
-      id: "local-payment-id",
-      amountCents: 500,
-      provider: "LIVEPIX",
-      providerId: "livepix-reference",
-      status: "PENDING",
-      entries: [{ id: "entry-1" }, { id: "entry-2" }],
-      entry: null,
-    });
+  it("uses the signed event as a trigger, retrieves Stripe state, and settles the entire batch", async () => {
     const paymentUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
     const entryUpdateMany = jest.fn();
     mockedDb.$transaction.mockImplementation(async (callback) => callback({
@@ -68,18 +72,13 @@ describe("LivePix payment webhook", () => {
     const response = await POST(makeRequest());
 
     expect(response.status).toBe(200);
-    expect(getLivePixAccountId).toHaveBeenCalled();
-    expect(getLivePixPayment).toHaveBeenCalledWith("provider-payment-id");
+    expect(verifyStripeWebhook).toHaveBeenCalledWith('{"id":"evt_1"}', "t=1,v1=signed");
+    expect(getStripePaymentIntent).toHaveBeenCalledWith("pi_123");
     expect(mockedDb.payment.findFirst).toHaveBeenCalledWith(expect.objectContaining({
-      where: { provider: "LIVEPIX", providerId: "livepix-reference" },
+      where: { provider: "STRIPE", providerId: "pi_123" },
     }));
-    expect(livePixPaymentMatches).toHaveBeenCalledWith(
-      { id: "provider-payment-id", reference: "livepix-reference", amount: 500, currency: "BRL" },
-      "livepix-reference",
-      500,
-    );
     expect(paymentUpdateMany).toHaveBeenCalledWith({
-      where: { id: "local-payment-id", provider: "LIVEPIX", providerId: "livepix-reference", status: "PENDING" },
+      where: { id: "payment-1", provider: "STRIPE", providerId: "pi_123", status: "PENDING" },
       data: { status: "PAID" },
     });
     expect(entryUpdateMany).toHaveBeenCalledWith({
@@ -88,36 +87,65 @@ describe("LivePix payment webhook", () => {
     });
   });
 
-  it("rejects a callback from a different LivePix application before querying payment data", async () => {
-    jest.mocked(parseLivePixPaymentEvent).mockReturnValue({
-      userId: "livepix-user-id",
-      clientId: "other-client",
-      paymentId: "provider-payment-id",
-      reference: "livepix-reference",
-    });
-
+  it("rejects invalid webhook signatures without making provider or database calls", async () => {
+    jest.mocked(verifyStripeWebhook).mockRejectedValue(new Error("STRIPE_WEBHOOK_SIGNATURE_INVALID"));
     const response = await POST(makeRequest());
+    expect(response.status).toBe(400);
+    expect(getStripePaymentIntent).not.toHaveBeenCalled();
+    expect(mockedDb.payment.findFirst).not.toHaveBeenCalled();
+  });
 
-    expect(response.status).toBe(401);
-    expect(getLivePixPayment).not.toHaveBeenCalled();
+  it("does not settle when the retrieved PaymentIntent does not match local amount or owner", async () => {
+    jest.mocked(stripePaymentMatches).mockReturnValue(false);
+    const response = await POST(makeRequest());
+    expect(response.status).toBe(200);
     expect(mockedDb.$transaction).not.toHaveBeenCalled();
   });
 
-  it("does not settle a payment when the provider amount does not match the stored total", async () => {
-    mockedDb.payment.findFirst.mockResolvedValue({
-      id: "local-payment-id",
-      amountCents: 500,
-      provider: "LIVEPIX",
-      providerId: "livepix-reference",
-      status: "PENDING",
-      entries: [{ id: "entry-1" }],
-      entry: null,
-    });
-    jest.mocked(livePixPaymentMatches).mockReturnValue(false);
-
+  it("handles duplicate success events idempotently", async () => {
+    const paymentUpdateMany = jest.fn().mockResolvedValue({ count: 0 });
+    const entryUpdateMany = jest.fn();
+    mockedDb.$transaction.mockImplementation(async (callback) => callback({
+      payment: { updateMany: paymentUpdateMany },
+      entry: { updateMany: entryUpdateMany },
+    }));
     const response = await POST(makeRequest());
-
     expect(response.status).toBe(200);
+    expect(entryUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("does not confirm a client-reported success or a payment_failed event", async () => {
+    jest.mocked(verifyStripeWebhook).mockResolvedValue({
+      id: "evt_failed",
+      type: "payment_intent.payment_failed",
+      data: { object: { id: "pi_123" } },
+    } as never);
+    const response = await POST(makeRequest());
+    expect(response.status).toBe(200);
+    expect(getStripePaymentIntent).not.toHaveBeenCalled();
     expect(mockedDb.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("releases entries only after Stripe reports a canceled PaymentIntent", async () => {
+    jest.mocked(verifyStripeWebhook).mockResolvedValue({
+      id: "evt_canceled",
+      type: "payment_intent.canceled",
+      data: { object: { id: "pi_123" } },
+    } as never);
+    jest.mocked(getStripePaymentIntent).mockResolvedValue({ ...intent, status: "canceled" } as never);
+    const paymentUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const entryDeleteMany = jest.fn();
+    mockedDb.$transaction.mockImplementation(async (callback) => callback({
+      payment: { updateMany: paymentUpdateMany },
+      entry: { deleteMany: entryDeleteMany },
+    }));
+    const response = await POST(makeRequest());
+    expect(response.status).toBe(200);
+    expect(paymentUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: { status: "FAILED", entryId: null },
+    }));
+    expect(entryDeleteMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ OR: [{ paymentId: "payment-1" }] }),
+    }));
   });
 });

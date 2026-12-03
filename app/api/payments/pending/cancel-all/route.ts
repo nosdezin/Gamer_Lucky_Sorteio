@@ -2,10 +2,17 @@ import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { errorResponse } from "@/lib/http";
-import { findReceivedLivePixPayment, livePixPaymentMatches } from "@/lib/payments";
+import {
+  cancelStripePaymentIntent,
+  getStripePaymentIntent,
+  isStripeCreationPending,
+  stripePaymentMatches,
+  type StripePaymentIntent,
+} from "@/lib/payments";
 
 type PendingPayment = {
   id: string;
+  userId: string | null;
   amountCents: number;
   status: string;
   provider: string | null;
@@ -28,93 +35,88 @@ export async function POST() {
       .flatMap((entry) => [entry.paymentBatch, entry.payment])
       .filter((payment): payment is NonNullable<typeof payment> => Boolean(payment))
       .map((payment) => [payment.id, payment])).values()] as PendingPayment[];
-    const providerPayments = payments.filter((payment) => payment.status === "PENDING" && payment.providerId);
-    const paidPaymentIds: string[] = [];
+    const cancelled: Array<{ payment: PendingPayment; intent: StripePaymentIntent }> = [];
     const blockedPaymentIds: string[] = [];
 
-    for (const payment of providerPayments) {
-      if (payment.provider !== "LIVEPIX" || payment.providerId === "livepix:creating") {
+    for (const payment of payments) {
+      if (payment.status !== "PENDING" || !payment.providerId) continue;
+      if (payment.provider !== "STRIPE" || isStripeCreationPending(payment.providerId)) {
         blockedPaymentIds.push(payment.id);
         continue;
       }
       try {
-        const received = await findReceivedLivePixPayment(payment.providerId!);
-        if (received && livePixPaymentMatches(received, payment.providerId!, payment.amountCents)) {
-          paidPaymentIds.push(payment.id);
+        let intent = await getStripePaymentIntent(payment.providerId);
+        if (!stripePaymentMatches(intent, payment) || intent.status === "succeeded") {
+          blockedPaymentIds.push(payment.id);
+          continue;
+        }
+        if (intent.status !== "canceled") {
+          intent = await cancelStripePaymentIntent(payment.providerId);
+        }
+        if (intent.status === "canceled" && stripePaymentMatches(intent, payment)) {
+          cancelled.push({ payment, intent });
         } else {
           blockedPaymentIds.push(payment.id);
         }
       } catch {
         blockedPaymentIds.push(payment.id);
-        console.error("LivePix payment status could not be reconciled before cancellation.", {
+        console.error("Stripe payment could not be reconciled or canceled.", {
           operation: "cancel_pending_payment",
         });
       }
     }
 
     const outcome = await db.$transaction(async (transaction) => {
-      let confirmed = 0;
-      for (const paymentId of paidPaymentIds) {
-        const payment = await transaction.payment.findUnique({ where: { id: paymentId } });
-        if (!payment || payment.status !== "PENDING") continue;
+      let cancelledEntries = 0;
+      for (const { payment, intent } of cancelled) {
         const changed = await transaction.payment.updateMany({
-          where: { id: payment.id, provider: "LIVEPIX", providerId: payment.providerId, status: "PENDING" },
-          data: { status: "PAID" },
+          where: { id: payment.id, provider: "STRIPE", providerId: intent.id, status: "PENDING" },
+          data: { status: "FAILED", entryId: null },
         });
         if (!changed.count) continue;
-        const batchEntries = await transaction.entry.updateMany({
-          where: { paymentId: payment.id, status: "PENDING" },
-          data: { status: "PAID" },
-        });
-        confirmed += batchEntries.count;
-        if (payment.entryId) {
-          const legacyEntry = await transaction.entry.updateMany({
-            where: { id: payment.entryId, status: "PENDING" },
-            data: { status: "PAID" },
-          });
-          confirmed += legacyEntry.count;
-        }
+        const where = {
+          userId: user.id,
+          status: "PENDING" as const,
+          OR: [
+            { paymentId: payment.id },
+            ...(payment.entryId ? [{ id: payment.entryId }] : []),
+          ],
+        };
+        cancelledEntries += (await transaction.entry.deleteMany({ where })).count;
       }
 
-      const safeToRelease = payments.filter((payment) =>
+      const localPayments = payments.filter((payment) =>
         payment.status === "FAILED" ||
         (payment.status === "PENDING" && !payment.providerId),
       );
-      let removed = 0;
-      for (const candidate of safeToRelease) {
-        const payment = await transaction.payment.findUnique({ where: { id: candidate.id } });
-        if (!payment || !["PENDING", "FAILED"].includes(payment.status) || payment.providerId) continue;
-        const legacyEntryId = payment.entryId;
-        if (payment.status === "PENDING") {
+      for (const payment of localPayments) {
+        const current = await transaction.payment.findUnique({ where: { id: payment.id } });
+        if (!current || !["PENDING", "FAILED"].includes(current.status) || current.providerId) continue;
+        const legacyEntryId = current.entryId;
+        if (current.status === "PENDING") {
           const changed = await transaction.payment.updateMany({
-            where: { id: payment.id, status: "PENDING", providerId: null },
+            where: { id: current.id, status: "PENDING", providerId: null },
             data: { status: "FAILED", entryId: null },
           });
           if (!changed.count) continue;
         }
-        const entriesForPayment = await transaction.entry.findMany({
+        cancelledEntries += (await transaction.entry.deleteMany({
           where: {
             userId: user.id,
             status: "PENDING",
             OR: [
-              { paymentId: payment.id },
+              { paymentId: current.id },
               ...(legacyEntryId ? [{ id: legacyEntryId }] : []),
             ],
           },
-          select: { id: true },
-        });
-        if (entriesForPayment.length) {
-          const deletion = await transaction.entry.deleteMany({
-            where: { id: { in: entriesForPayment.map((entry) => entry.id) }, userId: user.id, status: "PENDING" },
-          });
-          removed += deletion.count;
-        }
+        })).count;
       }
+
       const unlinkedEntryIds = entries
         .filter((entry) => !entry.paymentBatch && !entry.payment)
         .map((entry) => entry.id);
       if (unlinkedEntryIds.length) {
-        const deletion = await transaction.entry.deleteMany({
+        cancelledEntries += (await transaction.entry.deleteMany({
           where: {
             id: { in: unlinkedEntryIds },
             userId: user.id,
@@ -122,21 +124,19 @@ export async function POST() {
             paymentId: null,
             payment: { is: null },
           },
-        });
-        removed += deletion.count;
+        })).count;
       }
-      return { removed, confirmed };
+      return { cancelledEntries };
     });
 
     if (blockedPaymentIds.length) {
       return NextResponse.json({
-        error: "A API LivePix não oferece cancelamento de uma solicitação de pagamento já iniciada. Essas reservas permanecem ativas; pagamentos recebidos foram reconciliados.",
-        cancelledEntries: outcome.removed,
-        confirmedEntries: outcome.confirmed,
+        error: "Algumas cobranças ainda estão ativas ou não puderam ser canceladas; suas reservas foram mantidas.",
+        cancelledEntries: outcome.cancelledEntries,
         blockedPayments: blockedPaymentIds.length,
       }, { status: 409 });
     }
-    return NextResponse.json({ ok: true, cancelledEntries: outcome.removed, confirmedEntries: outcome.confirmed });
+    return NextResponse.json({ ok: true, ...outcome });
   } catch (error) {
     return errorResponse(error);
   }

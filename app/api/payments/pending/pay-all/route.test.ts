@@ -1,7 +1,13 @@
 import { POST } from "@/app/api/payments/pending/pay-all/route";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { createLivePixPayment, isLivePixConfigured } from "@/lib/payments";
+import {
+  cancelStripePaymentIntent,
+  createStripePaymentIntent,
+  getStripePaymentIntent,
+  isStripeConfigured,
+  stripePaymentMatches,
+} from "@/lib/payments";
 
 jest.mock("@/lib/auth", () => ({ requireUser: jest.fn() }));
 jest.mock("@/lib/db", () => ({
@@ -12,14 +18,17 @@ jest.mock("@/lib/db", () => ({
   },
 }));
 jest.mock("@/lib/payments", () => ({
-  LIVEPIX_PAYMENT_CREATING: "livepix:creating",
-  LivePixApiError: class LivePixApiError extends Error {
-    constructor(readonly operation: string, readonly status: number) { super(`LIVEPIX_PROVIDER_ERROR_${status}`); }
+  STRIPE_PAYMENT_CREATING: "stripe:creating",
+  StripePaymentError: class StripePaymentError extends Error {
+    constructor(readonly operation: string, readonly statusCode: number | null) { super(`STRIPE_PROVIDER_ERROR_${statusCode}`); }
   },
-  createLivePixPayment: jest.fn(),
-  getLivePixReadiness: jest.fn(() => ({ ready: true, missingEnvironmentVariables: [] })),
-  isLivePixConfigured: jest.fn(),
-  isLivePixCreationPending: jest.fn((id) => id === "livepix:creating"),
+  createStripePaymentIntent: jest.fn(),
+  cancelStripePaymentIntent: jest.fn(),
+  getStripePaymentIntent: jest.fn(),
+  getStripeReadiness: jest.fn(() => ({ ready: true, missingEnvironmentVariables: [] })),
+  isStripeConfigured: jest.fn(),
+  isStripeCreationPending: jest.fn((id) => id === "stripe:creating"),
+  stripePaymentMatches: jest.fn(),
 }));
 
 const firstPendingEntry = {
@@ -28,15 +37,7 @@ const firstPendingEntry = {
   status: "PENDING" as const,
   paymentId: "old-payment-1",
   raffle: { id: "raffle-1", title: "Game One", priceCents: 300 },
-  paymentBatch: {
-    id: "old-payment-1",
-    amountCents: 300,
-    status: "PENDING",
-    provider: null,
-    providerId: null,
-    pixPayload: null,
-    qrCodeDataUrl: null,
-  },
+  paymentBatch: { id: "old-payment-1", userId: "player-1", amountCents: 300, status: "PENDING", provider: null, providerId: null },
   payment: null,
 };
 const secondPendingEntry = {
@@ -45,15 +46,7 @@ const secondPendingEntry = {
   status: "PENDING" as const,
   paymentId: "old-payment-2",
   raffle: { id: "raffle-2", title: "Game Two", priceCents: 450 },
-  paymentBatch: {
-    id: "old-payment-2",
-    amountCents: 450,
-    status: "PENDING",
-    provider: null,
-    providerId: null,
-    pixPayload: null,
-    qrCodeDataUrl: null,
-  },
+  paymentBatch: { id: "old-payment-2", userId: "player-1", amountCents: 450, status: "PENDING", provider: null, providerId: null },
   payment: null,
 };
 
@@ -65,12 +58,12 @@ describe("POST /api/payments/pending/pay-all", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     jest.mocked(requireUser).mockResolvedValue({ id: "player-1", email: "player@example.com" } as never);
-    jest.mocked(isLivePixConfigured).mockReturnValue(true);
+    jest.mocked(isStripeConfigured).mockReturnValue(true);
+    jest.mocked(stripePaymentMatches).mockReturnValue(true);
     entryModel.findMany.mockResolvedValue([firstPendingEntry, secondPendingEntry]);
-    jest.mocked(createLivePixPayment).mockResolvedValue({
-      providerId: "livepix-reference",
-      pixPayload: "https://checkout.livepix.gg/session",
-      qrCodeDataUrl: "data:image/png;base64,abc",
+    jest.mocked(createStripePaymentIntent).mockResolvedValue({
+      providerId: "pi_combined",
+      clientSecret: "pi_combined_secret",
     });
   });
 
@@ -94,94 +87,162 @@ describe("POST /api/payments/pending/pay-all", () => {
     expect(response.status).toBe(200);
     expect(body.paymentId).toBe("combined-payment");
     expect(tx.payment.create).toHaveBeenCalledWith({
-      data: {
-        amountCents: 750,
-        userId: "player-1",
-        provider: "LIVEPIX",
-        providerId: "livepix:creating",
-      },
+      data: { amountCents: 750, userId: "player-1", provider: "STRIPE", providerId: "stripe:creating" },
     });
     expect(tx.entry.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ id: { in: ["entry-1", "entry-2"] }, status: "PENDING" }),
       data: { paymentId: "combined-payment" },
     }));
-    expect(createLivePixPayment).toHaveBeenCalledWith({
-      paymentId: "combined-payment",
-      amountCents: 750,
+    expect(createStripePaymentIntent).toHaveBeenCalledWith({
+      paymentId: "combined-payment", userId: "player-1", amountCents: 750,
     });
     expect(paymentModel.updateMany).toHaveBeenCalledWith({
       where: {
         id: "combined-payment",
         status: "PENDING",
-        provider: "LIVEPIX",
-        providerId: "livepix:creating",
+        provider: "STRIPE",
+        providerId: "stripe:creating",
       },
-      data: {
-        providerId: "livepix-reference",
-        pixPayload: "https://checkout.livepix.gg/session",
-        qrCodeDataUrl: "data:image/png;base64,abc",
-      },
+      data: { providerId: "pi_combined" },
     });
   });
 
-  it("reuses a single existing LivePix checkout instead of creating a duplicate", async () => {
+  it("cancels Stripe intents from separate raffle reservations before consolidating them", async () => {
+    const activeEntries = [
+      {
+        ...firstPendingEntry,
+        paymentBatch: { ...firstPendingEntry.paymentBatch, provider: "STRIPE", providerId: "pi_old_1" },
+      },
+      {
+        ...secondPendingEntry,
+        paymentBatch: { ...secondPendingEntry.paymentBatch, provider: "STRIPE", providerId: "pi_old_2" },
+      },
+    ];
+    const releasedEntries = activeEntries.map((entry) => ({
+      ...entry,
+      paymentBatch: { ...entry.paymentBatch, status: "FAILED" },
+    }));
+    entryModel.findMany
+      .mockResolvedValueOnce(activeEntries)
+      .mockResolvedValueOnce(releasedEntries);
+    jest.mocked(getStripePaymentIntent).mockImplementation(async (id) => ({
+      id,
+      amount: id === "pi_old_1" ? 300 : 450,
+      amountReceived: 0,
+      currency: "brl",
+      status: "requires_payment_method",
+      clientSecret: `${id}_secret`,
+      paymentId: id === "pi_old_1" ? "old-payment-1" : "old-payment-2",
+      userId: "player-1",
+    }));
+    jest.mocked(cancelStripePaymentIntent).mockImplementation(async (id) => ({
+      id,
+      amount: id === "pi_old_1" ? 300 : 450,
+      amountReceived: 0,
+      currency: "brl",
+      status: "canceled",
+      clientSecret: null,
+      paymentId: id === "pi_old_1" ? "old-payment-1" : "old-payment-2",
+      userId: "player-1",
+    }));
+    const tx = {
+      entry: {
+        findMany: jest.fn().mockResolvedValue(releasedEntries),
+        updateMany: jest.fn().mockResolvedValue({ count: 2 }),
+      },
+      payment: {
+        create: jest.fn().mockResolvedValue({ id: "combined-payment" }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    transactionModel.$transaction.mockImplementation(async (callback) => callback(tx));
+    paymentModel.updateMany.mockResolvedValue({ count: 1 });
+
+    const response = await POST();
+
+    expect(response.status).toBe(200);
+    expect(getStripePaymentIntent).toHaveBeenCalledTimes(2);
+    expect(cancelStripePaymentIntent).toHaveBeenCalledTimes(2);
+    expect(createStripePaymentIntent).toHaveBeenCalledWith({
+      paymentId: "combined-payment", userId: "player-1", amountCents: 750,
+    });
+  });
+
+  it("reuses a matching Stripe intent without settling it while awaiting the webhook", async () => {
+    entryModel.findMany.mockResolvedValue([{
+      ...firstPendingEntry,
+      paymentBatch: { ...firstPendingEntry.paymentBatch, provider: "STRIPE", providerId: "pi_paid" },
+    }]);
+    jest.mocked(getStripePaymentIntent).mockResolvedValue({
+      id: "pi_paid",
+      amount: 300,
+      amountReceived: 300,
+      currency: "brl",
+      status: "succeeded",
+      clientSecret: null,
+      paymentId: "old-payment-1",
+      userId: "player-1",
+    });
+
+    const response = await POST();
+    await expect(response.json()).resolves.toEqual({ paymentId: "old-payment-1", reused: true });
+    expect(response.status).toBe(200);
+    expect(getStripePaymentIntent).not.toHaveBeenCalled();
+    expect(cancelStripePaymentIntent).not.toHaveBeenCalled();
+    expect(createStripePaymentIntent).not.toHaveBeenCalled();
+    expect(transactionModel.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("reuses one existing Stripe PaymentIntent instead of creating a duplicate", async () => {
     entryModel.findMany.mockResolvedValue([{
       ...firstPendingEntry,
       paymentBatch: {
         ...firstPendingEntry.paymentBatch,
-        provider: "LIVEPIX",
+        provider: "STRIPE",
         amountCents: 300,
-        providerId: "livepix-reference",
-        pixPayload: "https://checkout.livepix.gg/existing",
-        qrCodeDataUrl: "data:image/png;base64,existing",
+        providerId: "pi_existing",
       },
     }]);
 
     const response = await POST();
-    const body = await response.json();
-
+    await expect(response.json()).resolves.toEqual({ paymentId: "old-payment-1", reused: true });
     expect(response.status).toBe(200);
-    expect(body).toEqual({ paymentId: "old-payment-1", reused: true });
     expect(transactionModel.$transaction).not.toHaveBeenCalled();
-    expect(createLivePixPayment).not.toHaveBeenCalled();
+    expect(createStripePaymentIntent).not.toHaveBeenCalled();
   });
 
-  it("does not create another checkout for a legacy provider payment that cannot be cancelled", async () => {
+  it("does not replace a legacy external payment", async () => {
     entryModel.findMany.mockResolvedValue([{
       ...firstPendingEntry,
       paymentBatch: {
         ...firstPendingEntry.paymentBatch,
         provider: "LEGACY",
-        providerId: "legacy-reference",
-        pixPayload: "old-provider-data",
-        qrCodeDataUrl: "data:image/png;base64,old",
+        providerId: "old-provider-id",
       },
     }]);
 
     const response = await POST();
-
     expect(response.status).toBe(409);
-    expect(createLivePixPayment).not.toHaveBeenCalled();
+    expect(createStripePaymentIntent).not.toHaveBeenCalled();
     expect(transactionModel.$transaction).not.toHaveBeenCalled();
   });
 
-  it("does not retry a provider request with an ambiguous result", async () => {
+  it("blocks an ambiguous in-flight intent instead of creating a new charge", async () => {
     entryModel.findMany.mockResolvedValue([{
       ...firstPendingEntry,
       paymentBatch: {
         ...firstPendingEntry.paymentBatch,
-        provider: "LIVEPIX",
-        providerId: "livepix:creating",
+        provider: "STRIPE",
+        providerId: "stripe:creating",
       },
     }]);
 
     const response = await POST();
-
     expect(response.status).toBe(409);
-    expect(createLivePixPayment).not.toHaveBeenCalled();
+    expect(createStripePaymentIntent).not.toHaveBeenCalled();
   });
 
-  it("does not create a checkout when concurrent entry changes prevent a complete reservation", async () => {
+  it("does not create an intent if concurrent changes prevent reserving every entry", async () => {
     const tx = {
       entry: {
         findMany: jest.fn().mockResolvedValue([firstPendingEntry, secondPendingEntry]),
@@ -193,12 +254,10 @@ describe("POST /api/payments/pending/pay-all", () => {
       },
     };
     transactionModel.$transaction.mockImplementation(async (callback) => callback(tx));
-
     const response = await POST();
     const body = await response.json();
-
     expect(response.status).toBe(409);
     expect(body.error).toContain("mudaram");
-    expect(createLivePixPayment).not.toHaveBeenCalled();
+    expect(createStripePaymentIntent).not.toHaveBeenCalled();
   });
 });

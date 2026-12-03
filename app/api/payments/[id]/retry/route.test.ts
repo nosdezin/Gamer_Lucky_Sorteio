@@ -2,21 +2,26 @@ import { NextRequest } from "next/server";
 import { POST } from "@/app/api/payments/[id]/retry/route";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { createLivePixPayment, getLivePixReadiness, isLivePixConfigured } from "@/lib/payments";
+import {
+  createStripePaymentIntent,
+  getStripeReadiness,
+  isStripeCreationRetryExpired,
+  isStripeConfigured,
+} from "@/lib/payments";
 
 jest.mock("@/lib/auth", () => ({ requireUser: jest.fn() }));
 jest.mock("@/lib/db", () => ({
   db: { payment: { findUnique: jest.fn(), updateMany: jest.fn() } },
 }));
 jest.mock("@/lib/payments", () => ({
-  LIVEPIX_PAYMENT_CREATING: "livepix:creating",
-  LivePixApiError: class LivePixApiError extends Error {
-    constructor(readonly operation: string, readonly status: number) { super(`LIVEPIX_PROVIDER_ERROR_${status}`); }
+  STRIPE_PAYMENT_CREATING: "stripe:creating",
+  StripePaymentError: class StripePaymentError extends Error {
+    constructor(readonly operation: string, readonly statusCode: number | null) { super(`STRIPE_PROVIDER_ERROR_${statusCode}`); }
   },
-  createLivePixPayment: jest.fn(),
-  getLivePixReadiness: jest.fn(),
-  isLivePixConfigured: jest.fn(),
-  isLivePixCreationPending: jest.fn((id) => id === "livepix:creating"),
+  createStripePaymentIntent: jest.fn(),
+  getStripeReadiness: jest.fn(),
+  isStripeConfigured: jest.fn(),
+  isStripeCreationRetryExpired: jest.fn(() => false),
 }));
 
 describe("POST /api/payments/[id]/retry", () => {
@@ -25,62 +30,56 @@ describe("POST /api/payments/[id]/retry", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     jest.mocked(requireUser).mockResolvedValue({ id: "player-1" } as never);
-    jest.mocked(isLivePixConfigured).mockReturnValue(true);
-    jest.mocked(getLivePixReadiness).mockReturnValue({ ready: true, missingEnvironmentVariables: [] });
+    jest.mocked(isStripeConfigured).mockReturnValue(true);
+    jest.mocked(getStripeReadiness).mockReturnValue({ ready: true, missingEnvironmentVariables: [] });
     mockedPayment.findUnique.mockResolvedValue({
       id: "payment-1",
+      userId: "player-1",
       amountCents: 500,
       status: "PENDING",
       provider: null,
       providerId: null,
-      pixPayload: null,
-      qrCodeDataUrl: null,
-      entries: [{ userId: "player-1", raffle: { title: "Game giveaway" } }],
+      entries: [{ userId: "player-1" }],
       entry: null,
     });
     mockedPayment.updateMany.mockResolvedValue({ count: 1 });
-    jest.mocked(createLivePixPayment).mockResolvedValue({
-      providerId: "livepix-reference",
-      pixPayload: "https://checkout.livepix.gg/session",
-      qrCodeDataUrl: "data:image/png;base64,abc",
+    jest.mocked(createStripePaymentIntent).mockResolvedValue({
+      providerId: "pi_123",
+      clientSecret: "pi_123_secret_client",
     });
   });
 
-  it("claims a local pending payment before creating and saving the LivePix checkout", async () => {
-    const request = new NextRequest("https://example.test/api/payments/payment-1/retry", { method: "POST" });
-
-    const response = await POST(request, { params: Promise.resolve({ id: "payment-1" }) });
+  it("claims a local pending payment before creating and saving the Stripe PaymentIntent", async () => {
+    const response = await POST(
+      new NextRequest("https://example.test/api/payments/payment-1/retry", { method: "POST" }),
+      { params: Promise.resolve({ id: "payment-1" }) },
+    );
 
     expect(response.status).toBe(200);
-    expect(createLivePixPayment).toHaveBeenCalledWith({ paymentId: "payment-1", amountCents: 500 });
+    expect(createStripePaymentIntent).toHaveBeenCalledWith({
+      paymentId: "payment-1", userId: "player-1", amountCents: 500,
+    });
     expect(mockedPayment.updateMany).toHaveBeenNthCalledWith(1, {
       where: { id: "payment-1", status: "PENDING", providerId: null },
-      data: { provider: "LIVEPIX", providerId: "livepix:creating" },
+      data: { provider: "STRIPE", providerId: "stripe:creating", userId: "player-1" },
     });
     expect(mockedPayment.updateMany).toHaveBeenNthCalledWith(2, {
       where: {
         id: "payment-1",
         status: "PENDING",
-        provider: "LIVEPIX",
-        providerId: "livepix:creating",
+        provider: "STRIPE",
+        providerId: "stripe:creating",
       },
-      data: {
-        providerId: "livepix-reference",
-        pixPayload: "https://checkout.livepix.gg/session",
-        qrCodeDataUrl: "data:image/png;base64,abc",
-      },
+      data: { providerId: "pi_123", userId: "player-1" },
     });
   });
 
-  it("reuses an existing LivePix checkout without creating another request", async () => {
+  it("reuses an existing Stripe PaymentIntent without creating another", async () => {
     mockedPayment.findUnique.mockResolvedValue({
       id: "payment-1",
-      amountCents: 500,
       status: "PENDING",
-      provider: "LIVEPIX",
-      providerId: "livepix-reference",
-      pixPayload: "https://checkout.livepix.gg/session",
-      qrCodeDataUrl: "data:image/png;base64,abc",
+      provider: "STRIPE",
+      providerId: "pi_existing",
       entries: [{ userId: "player-1" }],
       entry: null,
     });
@@ -89,13 +88,56 @@ describe("POST /api/payments/[id]/retry", () => {
       new NextRequest("https://example.test/api/payments/payment-1/retry", { method: "POST" }),
       { params: Promise.resolve({ id: "payment-1" }) },
     );
-
-    expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ paymentId: "payment-1", reused: true });
-    expect(createLivePixPayment).not.toHaveBeenCalled();
+    expect(createStripePaymentIntent).not.toHaveBeenCalled();
   });
 
-  it("does not create a checkout for another user's payment", async () => {
+  it("retries an ambiguous create using the same stable PaymentIntent idempotency key", async () => {
+    mockedPayment.findUnique.mockResolvedValue({
+      id: "payment-1",
+      userId: "player-1",
+      amountCents: 500,
+      status: "PENDING",
+      provider: "STRIPE",
+      providerId: "stripe:creating",
+      entries: [{ userId: "player-1" }],
+      entry: null,
+    });
+
+    const response = await POST(
+      new NextRequest("https://example.test/api/payments/payment-1/retry", { method: "POST" }),
+      { params: Promise.resolve({ id: "payment-1" }) },
+    );
+    expect(response.status).toBe(200);
+    expect(createStripePaymentIntent).toHaveBeenCalledWith({
+      paymentId: "payment-1", userId: "player-1", amountCents: 500,
+    });
+  });
+
+  it("does not retry after Stripe's idempotency retention window", async () => {
+    mockedPayment.findUnique.mockResolvedValue({
+      id: "payment-1",
+      userId: "player-1",
+      amountCents: 500,
+      status: "PENDING",
+      provider: "STRIPE",
+      providerId: "stripe:creating",
+      updatedAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
+      entries: [{ userId: "player-1" }],
+      entry: null,
+    });
+    jest.mocked(isStripeCreationRetryExpired).mockReturnValue(true);
+
+    const response = await POST(
+      new NextRequest("https://example.test/api/payments/payment-1/retry", { method: "POST" }),
+      { params: Promise.resolve({ id: "payment-1" }) },
+    );
+
+    expect(response.status).toBe(409);
+    expect(createStripePaymentIntent).not.toHaveBeenCalled();
+  });
+
+  it("does not create an intent for a payment owned by another user", async () => {
     mockedPayment.findUnique.mockResolvedValue({
       id: "payment-1",
       status: "PENDING",
@@ -107,28 +149,25 @@ describe("POST /api/payments/[id]/retry", () => {
       new NextRequest("https://example.test/api/payments/payment-1/retry", { method: "POST" }),
       { params: Promise.resolve({ id: "payment-1" }) },
     );
-
     expect(response.status).toBe(404);
-    expect(createLivePixPayment).not.toHaveBeenCalled();
+    expect(createStripePaymentIntent).not.toHaveBeenCalled();
   });
 
-  it("does not repeat ambiguous provider requests", async () => {
+  it("does not replace a payment from an older provider", async () => {
     mockedPayment.findUnique.mockResolvedValue({
       id: "payment-1",
-      amountCents: 500,
+      userId: "player-1",
       status: "PENDING",
-      provider: "LIVEPIX",
-      providerId: "livepix:creating",
+      provider: "LEGACY",
+      providerId: "old-provider-id",
       entries: [{ userId: "player-1" }],
       entry: null,
     });
-
     const response = await POST(
       new NextRequest("https://example.test/api/payments/payment-1/retry", { method: "POST" }),
       { params: Promise.resolve({ id: "payment-1" }) },
     );
-
     expect(response.status).toBe(409);
-    expect(createLivePixPayment).not.toHaveBeenCalled();
+    expect(createStripePaymentIntent).not.toHaveBeenCalled();
   });
 });

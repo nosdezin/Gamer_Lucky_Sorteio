@@ -30,7 +30,11 @@ export default async function DashboardPage({ searchParams }: { searchParams?: P
   const pendingEntries = entries.filter((entry) => entry.status === "PENDING");
   const pendingTotalCents = pendingEntries.reduce((sum, entry) => sum + entry.raffle.priceCents, 0);
   const canCancelPendingEntries = pendingEntries.every((entry) =>
-    !(entry.paymentBatch ?? entry.payment)?.providerId,
+    (() => {
+      const payment = entry.paymentBatch ?? entry.payment;
+      return !payment?.providerId ||
+        (payment.provider === "STRIPE" && payment.providerId !== "stripe:creating");
+    })(),
   );
   const confirmedPayment = params?.payment ? await db.payment.findUnique({
     where: { id: params.payment },

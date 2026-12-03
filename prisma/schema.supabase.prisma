@@ -101,8 +101,6 @@ model Payment {
   amountCents   Int
   status        PaymentStatus @default(PENDING)
   providerId    String?
-  pixPayload    String?
-  qrCodeDataUrl String?
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
   user          User?         @relation(fields: [userId], references: [id], onDelete: SetNull)

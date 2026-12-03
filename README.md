@@ -63,7 +63,7 @@ Recomendação para fotos de sorteio: 2000 × 900 px, proporção 20:9, WebP ou 
    Não crie políticas de escrita para `anon`/`authenticated`. O backend acessa ambos os buckets com a service-role key. O bucket público permite leitura pública das imagens de sorteio; o bucket de avatares não deve ser marcado como público. A rota da aplicação autentica o dono do avatar antes de lê-lo.
 4. As migrations ficam versionadas em `prisma/migrations`. Em um banco novo, configure `DATABASE_URL` e `DIRECT_URL` no ambiente local/CI e execute **uma vez, antes de usar a aplicação**: `npm run db:supabase:migrate`. O comando usa `DIRECT_URL` e aplica migrations pendentes; não execute em paralelo com outro deploy/migration. `npm run db:supabase:generate` apenas gera o cliente e não acessa o banco.
 
-   Se o banco existente não tiver histórico em `_prisma_migrations`, não rode `migrate deploy` às cegas. Faça backup e compare o schema atual com as migrations antes de marcar como aplicadas. Se o schema corresponder às três migrations anteriores (antes da coluna `Payment.provider`), faça baseline apenas nelas e depois execute `npm run db:supabase:migrate` para adicionar a migration LivePix:
+   Se o banco existente não tiver histórico em `_prisma_migrations`, não rode `migrate deploy` às cegas. Faça backup e compare o schema atual com as migrations antes de marcar como aplicadas. Se o schema corresponder às três migrations anteriores (antes da coluna `Payment.provider`), faça baseline apenas nelas e depois execute `npm run db:supabase:migrate` para aplicar as migrations pendentes:
 
    ```sh
    npx prisma migrate resolve --schema prisma/schema.supabase.prisma --applied 20261128000000_gamer_lucky
@@ -72,8 +72,55 @@ Recomendação para fotos de sorteio: 2000 × 900 px, proporção 20:9, WebP ou 
    npm run db:supabase:migrate
    ```
 
-   Não marque `20261130210000_livepix_provider` como aplicada antes de confirmar que a coluna `Payment.provider` existe e que os valores antigos foram preservados como `LEGACY`. Não use baseline para contornar divergências. Se o schema atual não corresponder às migrations anteriores, pare e reconcilie-o com backup e revisão antes de continuar.
-5. Configure `AUTH_SECRET` (32+ caracteres aleatórios) e as variáveis do LivePix descritas abaixo no ambiente do servidor. Não envie nenhuma chave privada pelo chat.
+   Não marque migrations como aplicadas antes de confirmar o schema correspondente. Não use baseline para contornar divergências. Se o schema atual não corresponder às migrations anteriores, pare e reconcilie-o com backup e revisão antes de continuar.
+
+### Corrigir `P2022: Payment.provider does not exist`
+
+Esse erro significa que o código implantado consulta uma coluna que não existe no Postgres. Verifique a coluna indicada pelo `P2022` e compare o schema com todo o histórico de migrations; não assuma que basta aplicar a última migration. `20261130000000_payment_owner` adicionou `Payment.userId`; a migration de pagamentos agrupados adicionou `Entry.paymentId` e tornou `Payment.entryId` opcional. A migration atual `20261202220000_stripe_payments` preserva os IDs de cobranças de provedores anteriores e os classifica como `LEGACY`, sem apagar registros.
+
+1. Faça um backup do banco no painel Supabase antes de alterar o schema. Em **SQL Editor**, confira se a coluna existe:
+
+   ```sql
+   SELECT column_name
+   FROM information_schema.columns
+   WHERE table_schema = 'public'
+     AND table_name = 'Payment'
+     AND column_name IN ('provider', 'userId', 'entryId');
+   ```
+
+2. Confira o histórico Prisma:
+
+   ```sql
+   SELECT migration_name, finished_at, rolled_back_at
+   FROM public."_prisma_migrations"
+   WHERE migration_name IN (
+     '20261128000000_gamer_lucky',
+     '20261129000000_account_recovery_and_payment_groups',
+     '20261130000000_payment_owner',
+     '20261202220000_stripe_payments'
+   )
+   ORDER BY migration_name;
+   ```
+
+   Se `_prisma_migrations` não existir ou não refletir o estado real do banco, pare: não faça baseline/reset nem marque migrations como aplicadas às cegas. Primeiro compare todas as tabelas/colunas existentes com as migrations e reconcilie com backup.
+
+3. Se a coluna estiver ausente e a migration que a introduziu **não** estiver registrada como concluída, aplique as migrations pendentes pelo fluxo versionado. Confirme que `DIRECT_URL` aponta para o projeto certo e use a conexão direta (ou Session Pooler em execução única). No terminal seguro/local ou job manual controlado, execute `npm run db:supabase:migrate` uma vez. Não use `DATABASE_URL` de runtime como `DIRECT_URL`, não rode `db:supabase:push`, não execute em build/deploy e não inicie duas migrations ao mesmo tempo. O comando aplica migrations pendentes pela `_prisma_migrations`.
+
+4. Se a migration constar como concluída, mas a coluna continuar ausente (como em um histórico/schema divergente), não rode `migrate resolve` nem reaplique migrations anteriores. Depois do backup e de confirmar que o único desvio é a coluna `provider`, execute manualmente no SQL Editor do projeto correto:
+
+   ```sql
+   BEGIN;
+   ALTER TABLE public."Payment" ADD COLUMN IF NOT EXISTS "provider" TEXT;
+   UPDATE public."Payment"
+   SET "provider" = 'LEGACY'
+   WHERE "provider" IS NULL AND "providerId" IS NOT NULL;
+   COMMIT;
+   ```
+
+   O `IF NOT EXISTS` permite reconciliar a coluna sem erro se ela tiver sido criada entre a inspeção e a execução; a atualização preserva a distinção dos pagamentos antigos e não toca em valores já preenchidos. Se a migration ainda estiver pendente, **não** use esse SQL manual: `migrate deploy` tentaria adicionar novamente a coluna e falharia. Se outras colunas estiverem faltando, interrompa e reconcilie o histórico/esquema migration por migration, sem `db push`.
+
+5. Reconfira o schema e os dados legados, então faça redeploy da aplicação. O build (`npm run build:supabase`) gera o Prisma Client, mas não atualiza o banco; migrations necessárias precisam estar aplicadas antes de servir a versão que consulta as novas colunas.
+5. Configure `AUTH_SECRET` (32+ caracteres aleatórios) e as variáveis Stripe descritas abaixo no ambiente do servidor. Não envie nenhuma chave privada pelo chat.
 
 **RLS:** sim, RLS deve estar habilitado nas tabelas do banco. A migration SQL já executa `ENABLE ROW LEVEL SECURITY` para `User`, `Raffle`, `Entry`, `Payment` e `ImageAsset`, e cria políticas que negam operações aos papéis `anon` e `authenticated`. Não é necessário habilitar manualmente novamente no painel. O Prisma acessa o Postgres pelo servidor com a conexão de banco configurada; não use a chave `anon` para operações do app. Não ative `FORCE ROW LEVEL SECURITY` no usuário proprietário do banco, pois as rotas do servidor precisam operar nas tabelas.
 
@@ -84,44 +131,47 @@ Recomendação para fotos de sorteio: 2000 × 900 px, proporção 20:9, WebP ou 
 | `User` | `id TEXT PK`, `name TEXT`, `email TEXT UNIQUE`, `passwordHash TEXT`, `role TEXT (USER/ADMIN)`, `instagramHandle TEXT NULL`, `xHandle TEXT NULL`, `profileCompleted BOOLEAN default false`, `avatarUrl TEXT NULL`, `avatarImageId TEXT UNIQUE NULL`, `createdAt TIMESTAMPTZ` |
 | `Raffle` | `id TEXT PK`, `title TEXT`, `description TEXT`, `prize TEXT`, `platform TEXT default STEAM`, `imageUrl TEXT NULL`, `imageAssetId TEXT UNIQUE NULL`, `priceCents INTEGER`, `entryLimit INTEGER`, `status TEXT (OPEN/DRAWN)`, `winnerNumber INTEGER NULL`, `winnerUserId TEXT NULL`, `createdAt TIMESTAMPTZ`, `drawnAt TIMESTAMPTZ NULL` |
 | `Entry` | `id TEXT PK`, `raffleId TEXT FK Raffle`, `userId TEXT FK User`, `paymentId TEXT NULL FK Payment` (lote novo), `number INTEGER`, `status TEXT (PENDING/PAID)`, `createdAt TIMESTAMPTZ`, UNIQUE `(raffleId,number)` |
-| `Payment` | `id TEXT PK`, `userId TEXT NULL FK User` (dono, preservado mesmo quando entrada é liberada), `entryId TEXT NULL UNIQUE FK Entry` (compatibilidade de cobranças antigas), `provider TEXT NULL`, `amountCents INTEGER` (total do lote), `status TEXT (PENDING/PAID/FAILED)`, `providerId TEXT NULL`, `pixPayload TEXT NULL` (checkout URL), `qrCodeDataUrl TEXT NULL` (QR para o checkout), `createdAt TIMESTAMPTZ`, `updatedAt TIMESTAMPTZ` |
+| `Payment` | `id TEXT PK`, `userId TEXT NULL FK User` (dono, preservado mesmo quando entrada é liberada), `entryId TEXT NULL UNIQUE FK Entry` (compatibilidade de cobranças antigas), `provider TEXT NULL`, `amountCents INTEGER` (total do lote), `status TEXT (PENDING/PAID/FAILED)`, `providerId TEXT NULL` (ID do PaymentIntent Stripe ou referência legada), `createdAt TIMESTAMPTZ`, `updatedAt TIMESTAMPTZ` |
 | `PasswordResetChallenge` | `id TEXT PK`, `email TEXT`, `codeHash TEXT`, `requestIpHash TEXT`, `attemptCount INTEGER DEFAULT 0`, `expiresAt TIMESTAMPTZ`, `consumedAt TIMESTAMPTZ NULL`, `createdAt TIMESTAMPTZ` |
 | `ImageAsset` | `id TEXT PK`, `storagePath TEXT NOT NULL`, `mimeType TEXT NOT NULL`, `createdAt TIMESTAMPTZ` |
 
 Índices: `Entry(userId,status)`, `Entry(raffleId,status)`, `Entry(paymentId)`, `Payment(userId)`, `PasswordResetChallenge(email,createdAt)`, `PasswordResetChallenge(requestIpHash,createdAt)`, `User(email)`, UNIQUE `(raffleId,number)`. `User.avatarImageId` e `Raffle.imageAssetId` referenciam `ImageAsset`.
 
-Uma cobrança nova contém várias participações pelo `Entry.paymentId`; a cobrança PIX única é pelo total e o webhook confirma o lote inteiro. `Payment.entryId` legado é mantido para pagamentos já existentes.
+Uma cobrança nova contém várias participações pelo `Entry.paymentId`; o PaymentIntent Stripe é pelo total e o webhook confirma o lote inteiro. `Payment.entryId` legado é mantido para pagamentos já existentes.
 
-## LivePix — checkout de pagamentos
+## Stripe — pagamentos com cartão e Pix
 
-A aplicação usa a [API REST oficial do LivePix](https://docs.livepix.gg/api), especificação [OpenAPI](https://api.livepix.gg/open-api.json). O checkout é hospedado pelo LivePix: `POST https://api.livepix.gg/v2/payments` recebe `amount` em centavos, `currency: "BRL"` e `redirectUrl`, e responde com `data.reference` e a URL `checkout.livepix.gg`. O sistema cria um único checkout para o total pendente de todas as participações. O QR exibido abre esse checkout hospedado; não é um Pix copia-e-cola emitido diretamente pelo nosso servidor.
+A aplicação usa Stripe PaymentIntents com o Payment Element do Stripe.js para oferecer cartão e Pix num formulário integrado. O total e os metadados (usuário e cobrança local) são definidos exclusivamente no servidor; dados de cartão são coletados dentro do iframe do Stripe Elements e nunca passam pelo backend Gamer Lucky. O servidor envia uma chave de idempotência estável por cobrança (`gamer-lucky-payment-<id>`), para repetir com segurança uma chamada com resultado de rede ambíguo.
 
-O token é obtido pelo OAuth2 Client Credentials em `https://oauth.livepix.gg/oauth2/token`, usando os escopos `payments:write`, `payments:read` e `account:read`. O token é mantido em cache em memória até próximo da expiração; a aplicação não solicita um token novo por cada chamada. Configure somente no servidor:
+O Pix está documentado pela Stripe para apresentação BRL e clientes no Brasil, com valor mínimo de R$ 0,50; a aplicação mantém o limite próprio de R$ 1,00 por checkout. Pix requer conta elegível e ativação em **Dashboard → Settings → Payment methods**. A integração permite cartão e Pix pelo Payment Element (`allowed_payment_method_types`); a disponibilidade efetiva depende da conta, país/categoria da empresa e modo de API keys. Nenhuma transação real foi feita neste repositório, e não há garantia de habilitação da conta. Se Stripe recusar a criação por Pix inativo/elegibilidade, a aplicação reporta falha sem confirmar pagamento.
 
-- `LIVEPIX_CLIENT_ID`: ID da aplicação LivePix.
-- `LIVEPIX_CLIENT_SECRET`: segredo da aplicação LivePix.
-- `APP_URL`: URL pública de retorno, por exemplo `https://gamerlucky.vercel.app`; em produção precisa ser HTTPS.
+Configure na Vercel → **Project → Settings → Environment Variables**:
 
-Nunca use prefixo `NEXT_PUBLIC_` para credenciais. O total e a URL de retorno são construídos no servidor. A página de retorno não marca o pagamento como concluído: polling e callback consultam os dados do pagamento autenticando-se na API, e conferem referência, moeda e total antes de liquidar entradas.
+- `STRIPE_SECRET_KEY`: chave secreta (`sk_test_...` no modo de teste ou `sk_live_...` em produção); somente servidor.
+- `STRIPE_WEBHOOK_SECRET`: segredo `whsec_...` do endpoint webhook correspondente ao mesmo modo/chaves.
+- `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`: chave publicável (`pk_test_...` ou `pk_live_...`); é destinada ao Stripe.js no navegador e não é segredo.
 
-### Configurar LivePix e Vercel
+Use chaves de teste e webhook de teste juntos durante testes; use chaves live e o segredo live correspondente em produção. Os ambientes de Preview e Production têm variáveis independentes; após alterar qualquer variável faça redeploy. Nunca use `NEXT_PUBLIC_` em chaves secretas.
 
-1. Na conta LivePix, crie uma aplicação nas configurações de desenvolvedor e habilite as permissões OAuth `payments:write`, `payments:read` e `account:read`. Copie o ID e o segredo da aplicação diretamente para `LIVEPIX_CLIENT_ID` e `LIVEPIX_CLIENT_SECRET` em Vercel → **Project → Settings → Environment Variables**. Configure também `APP_URL=https://gamerlucky.vercel.app`. Marque **Production** e, se usar previews, **Preview**; os ambientes são independentes.
-2. Publique o código e aplique a migration descrita na configuração Supabase, faça um deployment/redeploy e confira os logs da função sem expor credenciais. A aplicação usa as credenciais de sua conta; qualquer disponibilidade de modo sandbox/teste depende do que o LivePix habilita para a aplicação. A API aberta consultada não descreve um endpoint sandbox separado.
-3. Configure o webhook no LivePix para `https://gamerlucky.vercel.app/api/payments/webhook`. A API documenta `POST /v2/webhooks` com `{ "url": "..." }` e exige escopo `webhooks`; pode haver no máximo três endpoints por aplicação. Use a documentação/API oficial com uma credencial OAuth autorizada nesse escopo para registrar a URL. O callback documentado usa evento `new`, `resource.type: "payment"` e contém IDs de usuário/aplicação, ID de pagamento e referência.
-4. A API pública consultada não documenta assinatura HMAC, segredo de webhook nem cabeçalho de assinatura. Por isso, callback é tratado somente como um gatilho não confiável: o servidor confere o ID da aplicação, consulta `/v2/account`, e busca o pagamento por ID em `/v2/payments/{paymentId}` antes de liquidar; exige que usuário, referência, moeda e valor coincidam. O status também é reconciliado via `GET /v2/payments?reference=...` seguido da consulta de detalhes. A URL de retorno do checkout nunca confirma pagamento.
-5. Para publicar a migração de dados no Supabase, faça backup e execute uma única vez `npm run db:supabase:migrate` com `DIRECT_URL` configurada, antes do deploy que usa o novo campo `Payment.provider`. Para desenvolvimento SQLite, execute `npm run db:push`. Não execute migrations em paralelo com builds.
+### Configurar Stripe e Vercel
 
-### Limites relevantes do contrato LivePix
+1. Em Stripe Dashboard → **Developers → API keys**, copie as chaves do modo de teste para `STRIPE_SECRET_KEY` e `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`. Em **Settings → Payment methods**, confirme que cartão e Pix estão disponíveis/ativados para a conta.
+2. Em **Workbench → Webhooks → Create an event destination**, crie endpoint HTTPS `https://gamerlucky.vercel.app/api/payments/webhook`, formato **Snapshot**, e selecione somente `payment_intent.succeeded`, `payment_intent.canceled` e `payment_intent.payment_failed`. Copie o signing secret `whsec_...` para `STRIPE_WEBHOOK_SECRET`. Um endpoint de teste e um endpoint live têm signing secrets diferentes. Para desenvolvimento local, use Stripe CLI `stripe listen --forward-to localhost:3000/api/payments/webhook` e configure o segredo emitido pela CLI.
+3. Configure as três variáveis em Vercel **Production** e, se aplicável, **Preview**; Preview deve usar chaves e webhook test-mode. Configure em produção somente o conjunto live apropriado. `STRIPE_SECRET_KEY` e `STRIPE_WEBHOOK_SECRET` ficam server-only.
+4. Antes de publicar o novo código, faça backup e aplique as migrations Supabase pendentes com `npm run db:supabase:migrate` usando `DIRECT_URL`, uma única vez fora do build. A migration Stripe classifica pagamentos de provedores anteriores como `LEGACY` sem apagar IDs, entradas ou cobranças. Não cancele nem recrie automaticamente essas cobranças: reconcilie-as no provedor de origem.
+5. Faça redeploy após a migration e confira entregas de webhook no Stripe Workbench. Um redirect ou confirmação no navegador não liquida entradas: somente `payment_intent.succeeded` com assinatura válida, PaymentIntent recuperado na API e conferência de ID, metadata, BRL e valor atualiza a cobrança. Eventos duplicados/out-of-order são protegidos por atualização condicional de `PENDING`; eventos `payment_failed` não liberam números, pois o cliente ainda pode corrigir o meio de pagamento.
 
-- **Cancelamento:** a API aberta documenta iniciar solicitação, listar pagamentos recebidos e consultar pagamento; não documenta cancelar checkout/pedido nem encerrar uma solicitação pendente. Assim, a aplicação só libera reservas locais que ainda não foram enviadas ao LivePix. Após receber a referência/checkout, os números permanecem reservados até uma confirmação recebida; a interface desativa o cancelamento e informa a limitação. Fechar a página do checkout não é interpretado como cancelamento.
-- **Idempotência:** o endpoint de criação documentado não aceita referência fornecida pelo cliente nem descreve uma chave idempotente. A aplicação usa um claim transacional por pagamento para impedir duas criações concorrentes, reutiliza checkouts já registrados e bloqueia uma nova tentativa quando o resultado da chamada externa é ambíguo. Se a conexão cair depois de o LivePix aceitar uma solicitação, a reserva fica bloqueada para reconciliação manual, pois não há chave do provedor documentada para repetir com segurança.
-- **Status:** a listagem de `/v2/payments` representa pagamentos recebidos e não informa uma transição de expiração/recusa para solicitações de checkout. A ausência na lista não autoriza marcar como cancelado nem liberar os números; em caso de dúvida, mantenha a reserva e contate o suporte LivePix.
-- **Pagamentos antigos:** a migration marca como `LEGACY` pagamentos antigos que já possuam `providerId`. Eles não serão consultados/cancelados automaticamente pela nova integração, e seus números não serão liberados nem cobrados novamente. Antes de desativar o provedor anterior, reconcilie/cancele as cobranças antigas por lá; depois, contate o suporte para revisar qualquer reserva ainda pendente.
+Cancelamento solicitado pelo usuário cancela primeiro o PaymentIntent na Stripe e só então libera as entradas, dentro de atualização condicional; se a Stripe não confirmar o cancelamento, as reservas permanecem. Pagamentos legados de outro provedor não são cancelados pela nova integração. Uma criação ambígua pode ser repetida usando a mesma chave idempotente por até 23 horas; depois disso, o sistema bloqueia a repetição automática porque a Stripe pode remover chaves após pelo menos 24 horas, e a cobrança exige reconciliação manual.
+
+Referências oficiais: [Pix com Payment Element](https://docs.stripe.com/payments/pix/accept-a-payment.md?payment-ui=elements), [criação de PaymentIntent](https://docs.stripe.com/api/payment_intents/create), [cancelamento de PaymentIntent](https://docs.stripe.com/api/payment_intents/cancel), [assinaturas de webhook](https://docs.stripe.com/webhooks/signature) e [idempotência](https://docs.stripe.com/api/idempotent_requests).
+
+### Dados de cobranças antigas
+
+A migration `20261202220000_stripe_payments` altera somente o rótulo de provedor não-Stripe para `LEGACY`; não apaga cobranças nem entradas. As colunas antigas de checkout que já existam no Postgres permanecem fisicamente no banco, mas foram removidas dos modelos Prisma atuais e não são mais usadas. As migrations anteriores permanecem no histórico versionado; não as edite nem faça reset do banco. Reconcilie pagamentos pendentes antigos no provedor original antes de liberar números.
 
 ## Atualização de configuração e ambiente
 
-Remova de Vercel → **Settings → Environment Variables** as variáveis do gateway anterior e configure apenas as credenciais LivePix acima, tanto em **Production** quanto em **Preview** se aplicável. Faça redeploy depois de alterar variáveis; deployments existentes não recebem novos valores retroativamente. Nunca envie credenciais pelo chat, logs ou issues.
+Remova de Vercel → **Settings → Environment Variables** as variáveis do provedor anterior e configure as variáveis Stripe acima em **Production** e, se aplicável, **Preview**. Faça redeploy depois de alterar variáveis; deployments existentes não recebem novos valores retroativamente. Nunca envie credenciais pelo chat, logs ou issues.
 
 ## Build e migrations Supabase
 

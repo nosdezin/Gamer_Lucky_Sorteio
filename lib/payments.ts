@@ -1,291 +1,160 @@
-import { createHash } from "node:crypto";
-import QRCode from "qrcode";
+import Stripe from "stripe";
 
-export type PixCharge = {
-  providerId: string;
-  pixPayload: string;
-  qrCodeDataUrl: string;
-};
+export const STRIPE_PAYMENT_CREATING = "stripe:creating";
+export const STRIPE_IDEMPOTENCY_RETRY_WINDOW_MS = 23 * 60 * 60 * 1000;
 
-export type LivePixPayment = {
-  id: string;
-  reference: string;
-  amount: number;
-  currency: string;
-};
+let stripeClient: Stripe | null = null;
+let stripeClientKey: string | null = null;
 
-type LivePixTokenCache = {
-  key: string;
-  token: string;
-  expiresAt: number;
-};
-
-const API_URL = "https://api.livepix.gg/v2";
-const OAUTH_URL = "https://oauth.livepix.gg/oauth2/token";
-const LIVEPIX_SCOPES = "account:read payments:read payments:write";
-export const LIVEPIX_PAYMENT_CREATING = "livepix:creating";
-
-let tokenCache: LivePixTokenCache | null = null;
-let tokenRequest: Promise<string> | null = null;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+function getStripeClient() {
+  const secretKey = process.env.STRIPE_SECRET_KEY?.trim();
+  if (!secretKey) throw new Error("PAGAMENTO_INDISPONIVEL");
+  if (!stripeClient || stripeClientKey !== secretKey) {
+    stripeClient = new Stripe(secretKey);
+    stripeClientKey = secretKey;
+  }
+  return stripeClient;
 }
 
-function isSafeIdentifier(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= 200 &&
-    !/[\u0000-\u001f\u007f]/.test(value);
+export function getStripeReadiness() {
+  const missingEnvironmentVariables = [
+    "STRIPE_SECRET_KEY",
+    "STRIPE_WEBHOOK_SECRET",
+    "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY",
+  ].filter((name) => !process.env[name]?.trim());
+  return { ready: missingEnvironmentVariables.length === 0, missingEnvironmentVariables };
 }
 
-function safeProviderCode(value: unknown) {
-  return typeof value === "string" && value.length <= 64 && /^[a-zA-Z0-9_.-]+$/.test(value)
-    ? value
-    : undefined;
+export function isStripeConfigured() {
+  return getStripeReadiness().ready;
 }
 
-export class LivePixApiError extends Error {
+export function isStripeCreationPending(providerId: string | null | undefined) {
+  return providerId === STRIPE_PAYMENT_CREATING;
+}
+
+export function isStripeCreationRetryExpired(updatedAt: Date) {
+  return Date.now() - updatedAt.getTime() >= STRIPE_IDEMPOTENCY_RETRY_WINDOW_MS;
+}
+
+function safeStripeCode(value: unknown) {
+  return typeof value === "string" && /^[a-zA-Z0-9_.-]{1,64}$/.test(value) ? value : undefined;
+}
+
+export class StripePaymentError extends Error {
   constructor(
-    readonly operation: "oauth" | "create_payment" | "get_payment" | "list_payments" | "get_account",
-    readonly status: number,
+    readonly operation: "create_payment_intent" | "retrieve_payment_intent" | "cancel_payment_intent",
+    readonly statusCode: number | null,
+    readonly code?: string,
   ) {
-    super(`LIVEPIX_PROVIDER_ERROR_${status}`);
-    this.name = "LivePixApiError";
+    super(`STRIPE_PROVIDER_ERROR_${statusCode ?? "UNKNOWN"}`);
+    this.name = "StripePaymentError";
   }
 }
 
-async function logLivePixFailure(response: Response, operation: LivePixApiError["operation"], endpoint: string) {
-  let responseBody: unknown;
-  try {
-    responseBody = await response.clone().json();
-  } catch {
-    responseBody = null;
-  }
-  const body = isRecord(responseBody) ? responseBody : {};
-  console.error("LivePix API request failed.", {
+function logStripeError(error: unknown, operation: StripePaymentError["operation"]) {
+  const stripeError = error instanceof Stripe.errors.StripeError ? error : null;
+  console.error("Stripe payment request failed.", {
     operation,
-    endpoint,
-    status: response.status,
-    providerRequestId: safeProviderCode(response.headers.get("x-request-id")),
-    providerErrorCode: safeProviderCode(body.code),
+    status: stripeError?.statusCode ?? null,
+    providerErrorCode: safeStripeCode(stripeError?.code),
+    requestId: safeStripeCode(stripeError?.requestId),
   });
 }
 
-export function getLivePixReadiness() {
-  const missingEnvironmentVariables = (["LIVEPIX_CLIENT_ID", "LIVEPIX_CLIENT_SECRET", "APP_URL"] as const)
-    .filter((name) => !process.env[name]?.trim());
-  if (!missingEnvironmentVariables.includes("APP_URL")) {
-    try {
-      const appUrl = new URL(process.env.APP_URL!);
-      if (process.env.NODE_ENV === "production" && appUrl.protocol !== "https:") {
-        missingEnvironmentVariables.push("APP_URL");
-      }
-    } catch {
-      missingEnvironmentVariables.push("APP_URL");
+async function stripeOperation<T>(
+  operation: StripePaymentError["operation"],
+  run: (stripe: Stripe) => Promise<T>,
+): Promise<T> {
+  try {
+    return await run(getStripeClient());
+  } catch (error) {
+    if (error instanceof Stripe.errors.StripeError) {
+      logStripeError(error, operation);
+      throw new StripePaymentError(operation, error.statusCode ?? null, safeStripeCode(error.code));
     }
+    throw error;
   }
+}
+
+export type StripePaymentIntent = {
+  id: string;
+  amount: number;
+  amountReceived: number;
+  currency: string;
+  status: Stripe.PaymentIntent.Status;
+  clientSecret: string | null;
+  paymentId: string | null;
+  userId: string | null;
+};
+
+function mapPaymentIntent(intent: Stripe.PaymentIntent): StripePaymentIntent {
   return {
-    ready: missingEnvironmentVariables.length === 0,
-    missingEnvironmentVariables: [...missingEnvironmentVariables],
+    id: intent.id,
+    amount: intent.amount,
+    amountReceived: intent.amount_received,
+    currency: intent.currency,
+    status: intent.status,
+    clientSecret: intent.client_secret,
+    paymentId: intent.metadata.paymentId || null,
+    userId: intent.metadata.userId || null,
   };
 }
 
-export function isLivePixConfigured() {
-  return getLivePixReadiness().ready;
-}
-
-export function isLivePixCreationPending(providerId: string | null | undefined) {
-  return providerId === LIVEPIX_PAYMENT_CREATING;
-}
-
-function requiredCredentials() {
-  const clientId = process.env.LIVEPIX_CLIENT_ID?.trim();
-  const clientSecret = process.env.LIVEPIX_CLIENT_SECRET?.trim();
-  if (!clientId || !clientSecret) throw new Error("PAGAMENTO_INDISPONIVEL");
-  return { clientId, clientSecret };
-}
-
-function getApplicationUrl() {
-  const rawUrl = process.env.APP_URL?.trim();
-  if (!rawUrl) throw new Error("PAGAMENTO_INDISPONIVEL");
-  let url: URL;
-  try {
-    url = new URL(rawUrl);
-  } catch {
-    throw new Error("LIVEPIX_INVALID_APP_URL");
-  }
-  if (process.env.NODE_ENV === "production" && url.protocol !== "https:") {
-    throw new Error("LIVEPIX_INVALID_APP_URL");
-  }
-  return url;
-}
-
-async function requestAccessToken(): Promise<string> {
-  const { clientId, clientSecret } = requiredCredentials();
-  const cacheKey = createHash("sha256").update(`${clientId}\0${clientSecret}`).digest("hex");
-  if (tokenCache?.key === cacheKey && tokenCache.expiresAt > Date.now() + 30_000) {
-    return tokenCache.token;
-  }
-  if (tokenRequest) return tokenRequest;
-
-  tokenRequest = (async () => {
-    const body = new URLSearchParams({
-      grant_type: "client_credentials",
-      client_id: clientId,
-      client_secret: clientSecret,
-      scope: LIVEPIX_SCOPES,
-    });
-    const response = await fetch(OAUTH_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-      body,
-      signal: AbortSignal.timeout(12_000),
-    });
-    if (!response.ok) {
-      await logLivePixFailure(response, "oauth", "/oauth2/token");
-      throw new LivePixApiError("oauth", response.status);
-    }
-    const data: unknown = await response.json();
-    if (!isRecord(data) || typeof data.access_token !== "string" ||
-        typeof data.expires_in !== "number" || data.expires_in <= 0) {
-      throw new Error("LIVEPIX_INVALID_TOKEN_RESPONSE");
-    }
-    tokenCache = {
-      key: cacheKey,
-      token: data.access_token,
-      expiresAt: Date.now() + data.expires_in * 1000,
-    };
-    return data.access_token;
-  })();
-  try {
-    return await tokenRequest;
-  } finally {
-    tokenRequest = null;
-  }
-}
-
-async function livePixRequest(path: string, operation: LivePixApiError["operation"], init?: RequestInit) {
-  const token = await requestAccessToken();
-  const response = await fetch(`${API_URL}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/json",
-      ...init?.headers,
-    },
-    signal: init?.signal ?? AbortSignal.timeout(12_000),
-  });
-  if (!response.ok) {
-    await logLivePixFailure(response, operation, path);
-    if (response.status === 401) tokenCache = null;
-    throw new LivePixApiError(operation, response.status);
-  }
-  return response;
-}
-
-function parsePayment(value: unknown): LivePixPayment | null {
-  if (!isRecord(value) || typeof value.id !== "string" || typeof value.reference !== "string" ||
-      typeof value.amount !== "number" || !Number.isSafeInteger(value.amount) ||
-      typeof value.currency !== "string") return null;
-  return { id: value.id, reference: value.reference, amount: value.amount, currency: value.currency };
-}
-
-function getCheckoutUrl(value: unknown) {
-  if (typeof value !== "string") throw new Error("LIVEPIX_INVALID_CHECKOUT_RESPONSE");
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new Error("LIVEPIX_INVALID_CHECKOUT_RESPONSE");
-  }
-  if (url.protocol !== "https:" || url.hostname !== "checkout.livepix.gg" || url.username || url.password) {
-    throw new Error("LIVEPIX_INVALID_CHECKOUT_RESPONSE");
-  }
-  return url.toString();
-}
-
-export function isLivePixCheckoutUrl(value: string | null | undefined): value is string {
-  if (!value) return false;
-  try {
-    return getCheckoutUrl(value) === value;
-  } catch {
-    return false;
-  }
-}
-
-export async function createLivePixPayment(input: {
+export async function createStripePaymentIntent(input: {
   paymentId: string;
+  userId: string;
   amountCents: number;
-}): Promise<PixCharge> {
-  if (!Number.isSafeInteger(input.amountCents) || input.amountCents < 100) {
-    throw new Error("Valor inválido para criar uma cobrança Pix.");
+}) {
+  if (!Number.isSafeInteger(input.amountCents) || input.amountCents < 50) {
+    throw new Error("Valor inválido para criar uma cobrança.");
   }
-  const redirectUrl = new URL(`/payment/${encodeURIComponent(input.paymentId)}`, getApplicationUrl()).toString();
-  const response = await livePixRequest("/payments", "create_payment", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ amount: input.amountCents, currency: "BRL", redirectUrl }),
-    signal: AbortSignal.timeout(15_000),
+  return stripeOperation("create_payment_intent", async (stripe) => {
+    const intent = await stripe.paymentIntents.create({
+      amount: input.amountCents,
+      currency: "brl",
+      allowed_payment_method_types: ["card", "pix"],
+      metadata: { paymentId: input.paymentId, userId: input.userId },
+      description: `Gamer Lucky - pagamento ${input.paymentId}`,
+    }, {
+      idempotencyKey: `gamer-lucky-payment-${input.paymentId}`,
+    });
+    if (!intent.client_secret) throw new Error("STRIPE_PAYMENT_INTENT_MISSING_CLIENT_SECRET");
+    return { providerId: intent.id, clientSecret: intent.client_secret };
   });
-  const responseBody: unknown = await response.json();
-  const data = isRecord(responseBody) && isRecord(responseBody.data) ? responseBody.data : null;
-  if (!data || typeof data.reference !== "string" || !data.reference ||
-      data.reference.length > 200) {
-    throw new Error("LIVEPIX_INVALID_CHECKOUT_RESPONSE");
+}
+
+export async function getStripePaymentIntent(providerId: string) {
+  return stripeOperation("retrieve_payment_intent", async (stripe) =>
+    mapPaymentIntent(await stripe.paymentIntents.retrieve(providerId)));
+}
+
+export async function cancelStripePaymentIntent(providerId: string) {
+  return stripeOperation("cancel_payment_intent", async (stripe) =>
+    mapPaymentIntent(await stripe.paymentIntents.cancel(providerId, {}, {
+      idempotencyKey: `gamer-lucky-cancel-${providerId}`,
+    })));
+}
+
+export async function verifyStripeWebhook(rawBody: string, signature: string | null) {
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
+  if (!process.env.STRIPE_SECRET_KEY?.trim() || !webhookSecret || !signature) {
+    throw new Error("STRIPE_WEBHOOK_NOT_CONFIGURED");
   }
-  const checkoutUrl = getCheckoutUrl(data.redirectUrl);
-  return {
-    providerId: data.reference,
-    pixPayload: checkoutUrl,
-    qrCodeDataUrl: await QRCode.toDataURL(checkoutUrl),
-  };
-}
-
-export async function getLivePixPayment(paymentId: string): Promise<LivePixPayment> {
-  const response = await livePixRequest(`/payments/${encodeURIComponent(paymentId)}`, "get_payment");
-  const responseBody: unknown = await response.json();
-  const payment = isRecord(responseBody) ? parsePayment(responseBody.data) : null;
-  if (!payment) throw new Error("LIVEPIX_INVALID_PAYMENT_RESPONSE");
-  return payment;
-}
-
-export async function findReceivedLivePixPayment(reference: string): Promise<LivePixPayment | null> {
-  const query = new URLSearchParams({ reference, currency: "BRL", page: "1", limit: "10" });
-  const response = await livePixRequest(`/payments?${query}`, "list_payments");
-  const responseBody: unknown = await response.json();
-  const data = isRecord(responseBody) && Array.isArray(responseBody.data) ? responseBody.data : null;
-  if (!data) throw new Error("LIVEPIX_INVALID_PAYMENT_RESPONSE");
-  const candidate = data.map(parsePayment).find((payment) =>
-    payment && payment.reference === reference && payment.currency === "BRL",
-  );
-  if (!candidate) return null;
-  const details = await getLivePixPayment(candidate.id);
-  if (details.id !== candidate.id || details.reference !== reference ||
-      details.amount !== candidate.amount || details.currency !== "BRL") return null;
-  return details;
-}
-
-export async function getLivePixAccountId() {
-  const response = await livePixRequest("/account", "get_account");
-  const responseBody: unknown = await response.json();
-  const data = isRecord(responseBody) && isRecord(responseBody.data) ? responseBody.data : null;
-  if (!data || typeof data.id !== "string") throw new Error("LIVEPIX_INVALID_ACCOUNT_RESPONSE");
-  return data.id;
-}
-
-export function parseLivePixPaymentEvent(value: unknown) {
-  if (!isRecord(value) || !isSafeIdentifier(value.userId) || !isSafeIdentifier(value.clientId) ||
-      value.event !== "new" || !isRecord(value.resource) || value.resource.type !== "payment" ||
-      !isSafeIdentifier(value.resource.id) || !isSafeIdentifier(value.resource.reference)) {
-    return null;
+  try {
+    return getStripeClient().webhooks.constructEvent(rawBody, signature, webhookSecret);
+  } catch {
+    throw new Error("STRIPE_WEBHOOK_SIGNATURE_INVALID");
   }
-  return {
-    userId: value.userId,
-    clientId: value.clientId,
-    paymentId: value.resource.id,
-    reference: value.resource.reference,
-  };
 }
 
-export function livePixPaymentMatches(payment: LivePixPayment, reference: string, amountCents: number) {
-  return payment.reference === reference && payment.currency === "BRL" && payment.amount === amountCents;
+export function stripePaymentMatches(
+  intent: StripePaymentIntent,
+  payment: { id: string; userId: string | null; providerId: string | null; amountCents: number },
+) {
+  return intent.id === payment.providerId &&
+    intent.paymentId === payment.id &&
+    intent.userId === payment.userId &&
+    intent.currency === "brl" &&
+    intent.amount === payment.amountCents;
 }

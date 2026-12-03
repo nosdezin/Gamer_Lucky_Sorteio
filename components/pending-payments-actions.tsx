@@ -37,7 +37,7 @@ export function PendingPaymentsActions({
   }
 
   async function cancelAll() {
-    if (busy || !window.confirm(`Cancelar as reservas locais de ${entryCount} números que ainda não foram enviadas ao checkout? Os números liberados poderão ser escolhidos por outras pessoas.`)) return;
+    if (busy || !window.confirm(`Cancelar as solicitações de pagamento de ${entryCount} números? Cobranças Stripe serão canceladas antes de liberar os números; cobranças de integrações antigas não serão alteradas.`)) return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -68,7 +68,7 @@ export function PendingPaymentsActions({
     <div>
       <p className="eyebrow">PAGAMENTO PENDENTE</p>
       <h2>{entryCount} {entryCount === 1 ? "número aguardando" : "números aguardando"}</h2>
-      <p>Você pode pagar tudo em um único checkout LivePix{canCancel ? " ou cancelar as reservas locais ainda não enviadas." : "."}</p>
+      <p>Você pode pagar todos os números em um único checkout Stripe{canCancel ? " ou cancelar as reservas ainda não enviadas." : "."}</p>
     </div>
     <div className="pending-payments-total"><span>Total a pagar</span><strong>{total}</strong></div>
     <div className="pending-payments-controls">
@@ -77,7 +77,7 @@ export function PendingPaymentsActions({
       </button>
       {canCancel && <button className="button button-outline" disabled={busy} onClick={cancelAll}>Cancelar reservas sem checkout</button>}
     </div>
-    {!canCancel && <p className="auth-muted">Há um checkout externo ativo ou em reconciliação. A API LivePix não oferece cancelamento; os números continuam reservados até a confirmação do pagamento ou revisão do suporte.</p>}
+    {!canCancel && <p className="auth-muted">Há uma cobrança ativa ou em reconciliação. Cancele a cobrança Stripe antes de liberar os números; cobranças de integrações antigas exigem revisão manual.</p>}
     {totalCents < 100 && <p className="form-error">O total precisa ser de pelo menos R$ 1,00 para abrir o checkout.</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
     {notice && <p className="success-message" role="status">{notice}</p>}

@@ -1,13 +1,13 @@
 import { NextRequest } from "next/server";
+import { Prisma } from "@prisma/client";
 import { POST } from "@/app/api/raffles/[id]/entries/route";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import {
-  createLivePixPayment,
-  getLivePixReadiness,
-  isLivePixConfigured,
+  createStripePaymentIntent,
+  getStripeReadiness,
+  isStripeConfigured,
 } from "@/lib/payments";
-import { Prisma } from "@prisma/client";
 
 jest.mock("@/lib/auth", () => ({ requireUser: jest.fn() }));
 jest.mock("@/lib/db", () => ({
@@ -19,13 +19,13 @@ jest.mock("@/lib/db", () => ({
   },
 }));
 jest.mock("@/lib/payments", () => ({
-  LIVEPIX_PAYMENT_CREATING: "livepix:creating",
-  LivePixApiError: class LivePixApiError extends Error {
-    constructor(readonly operation: string, readonly status: number) { super(`LIVEPIX_PROVIDER_ERROR_${status}`); }
+  STRIPE_PAYMENT_CREATING: "stripe:creating",
+  StripePaymentError: class StripePaymentError extends Error {
+    constructor(readonly operation: string, readonly statusCode: number | null) { super(`STRIPE_PROVIDER_ERROR_${statusCode}`); }
   },
-  createLivePixPayment: jest.fn(),
-  getLivePixReadiness: jest.fn(),
-  isLivePixConfigured: jest.fn(),
+  createStripePaymentIntent: jest.fn(),
+  getStripeReadiness: jest.fn(),
+  isStripeConfigured: jest.fn(),
 }));
 
 const mockedDb = db as unknown as {
@@ -48,23 +48,17 @@ describe("POST /api/raffles/[id]/entries", () => {
     jest.clearAllMocks();
     jest.spyOn(console, "error").mockImplementation(() => {});
     jest.mocked(requireUser).mockResolvedValue({ id: "player-id", email: "player@example.com", role: "USER" } as never);
-    jest.mocked(isLivePixConfigured).mockReturnValue(true);
-    jest.mocked(getLivePixReadiness).mockReturnValue({ ready: true, missingEnvironmentVariables: [] });
+    jest.mocked(isStripeConfigured).mockReturnValue(true);
+    jest.mocked(getStripeReadiness).mockReturnValue({ ready: true, missingEnvironmentVariables: [] });
     mockedDb.raffle.findUnique.mockResolvedValue({
-      id: "raffle-id",
-      status: "OPEN",
-      entryLimit: 20,
-      priceCents: 250,
-      title: "Game giveaway",
+      id: "raffle-id", status: "OPEN", entryLimit: 20, priceCents: 250, title: "Game giveaway",
     });
     mockedDb.user.findUnique.mockResolvedValue({
-      profileCompleted: true,
-      instagramHandle: "@player",
-      xHandle: null,
+      profileCompleted: true, instagramHandle: "@player", xHandle: null,
     });
   });
 
-  it("reserves selected numbers together and charges their server-calculated total", async () => {
+  it("reserves selected numbers together and creates a server-priced Stripe intent", async () => {
     const transaction = {
       raffle: { findUnique: jest.fn().mockResolvedValue({
         id: "raffle-id", status: "OPEN", entryLimit: 20, priceCents: 250, title: "Game giveaway",
@@ -73,10 +67,9 @@ describe("POST /api/raffles/[id]/entries", () => {
       entry: { createMany: jest.fn().mockResolvedValue({ count: 2 }) },
     };
     mockedDb.$transaction.mockImplementation(async (callback) => callback(transaction));
-    jest.mocked(createLivePixPayment).mockResolvedValue({
-      providerId: "livepix-reference",
-      pixPayload: "https://checkout.livepix.gg/session",
-      qrCodeDataUrl: "data:image/png;base64,abc",
+    jest.mocked(createStripePaymentIntent).mockResolvedValue({
+      providerId: "pi_123",
+      clientSecret: "pi_123_secret_client",
     });
     mockedDb.payment.updateMany.mockResolvedValue({ count: 1 });
 
@@ -87,31 +80,18 @@ describe("POST /api/raffles/[id]/entries", () => {
     expect(body.numbers).toEqual([3, 8]);
     expect(body.paymentId).toBe("payment-id");
     expect(transaction.payment.create).toHaveBeenCalledWith({
-      data: {
-        amountCents: 500,
-        userId: "player-id",
-        provider: "LIVEPIX",
-        providerId: "livepix:creating",
-      },
+      data: { amountCents: 500, userId: "player-id", provider: "STRIPE", providerId: "stripe:creating" },
     });
-    expect(transaction.entry.createMany).toHaveBeenCalledWith({
-      data: [
-        { raffleId: "raffle-id", userId: "player-id", number: 3, paymentId: "payment-id", status: "PENDING" },
-        { raffleId: "raffle-id", userId: "player-id", number: 8, paymentId: "payment-id", status: "PENDING" },
-      ],
+    expect(createStripePaymentIntent).toHaveBeenCalledWith({
+      paymentId: "payment-id", userId: "player-id", amountCents: 500,
     });
-    expect(createLivePixPayment).toHaveBeenCalledWith({ paymentId: "payment-id", amountCents: 500 });
     expect(mockedDb.payment.updateMany).toHaveBeenCalledWith({
-      where: { id: "payment-id", status: "PENDING", providerId: "livepix:creating" },
-      data: {
-        providerId: "livepix-reference",
-        pixPayload: "https://checkout.livepix.gg/session",
-        qrCodeDataUrl: "data:image/png;base64,abc",
-      },
+      where: { id: "payment-id", status: "PENDING", provider: "STRIPE", providerId: "stripe:creating" },
+      data: { providerId: "pi_123" },
     });
   });
 
-  it("retains a reservation and refuses duplicate attempts after an ambiguous provider failure", async () => {
+  it("retains a reservation after an ambiguous provider failure so retry uses the same idempotency key", async () => {
     const transaction = {
       raffle: { findUnique: jest.fn().mockResolvedValue({
         id: "raffle-id", status: "OPEN", entryLimit: 20, priceCents: 250, title: "Game giveaway",
@@ -120,38 +100,34 @@ describe("POST /api/raffles/[id]/entries", () => {
       entry: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
     };
     mockedDb.$transaction.mockImplementation(async (callback) => callback(transaction));
-    jest.mocked(createLivePixPayment).mockRejectedValue(new Error("network timeout"));
+    jest.mocked(createStripePaymentIntent).mockRejectedValue(new Error("network timeout"));
 
     const response = await POST(request({ number: 5 }), { params: Promise.resolve({ id: "raffle-id" }) });
     const body = await response.json();
 
     expect(response.status).toBe(502);
     expect(body.paymentId).toBe("payment-id");
-    expect(body.error).toContain("evitar uma cobrança duplicada");
-    expect(transaction.entry.createMany).toHaveBeenCalled();
+    expect(body.error).toContain("mesmo checkout");
     expect(mockedDb.payment.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("does not reserve numbers when Stripe environment variables are missing", async () => {
+    jest.mocked(isStripeConfigured).mockReturnValue(false);
+    jest.mocked(getStripeReadiness).mockReturnValue({
+      ready: false,
+      missingEnvironmentVariables: ["STRIPE_WEBHOOK_SECRET"],
+    });
+    const response = await POST(request({ numbers: [5] }), { params: Promise.resolve({ id: "raffle-id" }) });
+    const body = await response.json();
+    expect(response.status).toBe(503);
+    expect(body.missingEnvironmentVariables).toEqual(["STRIPE_WEBHOOK_SECRET"]);
+    expect(mockedDb.$transaction).not.toHaveBeenCalled();
+    expect(createStripePaymentIntent).not.toHaveBeenCalled();
   });
 
   it("rejects duplicate selected numbers before reserving entries", async () => {
     const response = await POST(request({ numbers: [4, 4] }), { params: Promise.resolve({ id: "raffle-id" }) });
     expect(response.status).toBe(400);
-    expect(mockedDb.$transaction).not.toHaveBeenCalled();
-  });
-
-  it("reports missing environment names without reserving or revealing secret values", async () => {
-    jest.mocked(isLivePixConfigured).mockReturnValue(false);
-    jest.mocked(getLivePixReadiness).mockReturnValue({
-      ready: false,
-      missingEnvironmentVariables: ["LIVEPIX_CLIENT_SECRET"],
-    });
-
-    const response = await POST(request({ numbers: [5] }), { params: Promise.resolve({ id: "raffle-id" }) });
-    const body = await response.json();
-
-    expect(response.status).toBe(503);
-    expect(body.missingEnvironmentVariables).toEqual(["LIVEPIX_CLIENT_SECRET"]);
-    expect(body.error).toContain("LIVEPIX_CLIENT_SECRET");
-    expect(JSON.stringify(body)).not.toContain("test-secret");
     expect(mockedDb.$transaction).not.toHaveBeenCalled();
   });
 
@@ -162,15 +138,12 @@ describe("POST /api/raffles/[id]/entries", () => {
       }) },
       payment: { create: jest.fn().mockResolvedValue({ id: "payment-id" }) },
       entry: { createMany: jest.fn().mockRejectedValue(new Prisma.PrismaClientKnownRequestError("Unique", {
-        code: "P2002",
-        clientVersion: "test",
+        code: "P2002", clientVersion: "test",
       })) },
     };
     mockedDb.$transaction.mockImplementation(async (callback) => callback(transaction));
-
     const response = await POST(request({ numbers: [5, 6] }), { params: Promise.resolve({ id: "raffle-id" }) });
-
     expect(response.status).toBe(409);
-    expect(createLivePixPayment).not.toHaveBeenCalled();
+    expect(createStripePaymentIntent).not.toHaveBeenCalled();
   });
 });

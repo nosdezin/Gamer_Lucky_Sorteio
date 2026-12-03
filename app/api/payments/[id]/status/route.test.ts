@@ -2,43 +2,38 @@ import { NextRequest } from "next/server";
 import { GET } from "@/app/api/payments/[id]/status/route";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { findReceivedLivePixPayment, livePixPaymentMatches } from "@/lib/payments";
+import { getStripePaymentIntent, stripePaymentMatches } from "@/lib/payments";
 
 jest.mock("@/lib/auth", () => ({ requireUser: jest.fn() }));
-jest.mock("@/lib/db", () => ({
-  db: { payment: { findUnique: jest.fn() }, entry: { updateMany: jest.fn() }, $transaction: jest.fn() },
-}));
+jest.mock("@/lib/db", () => ({ db: { payment: { findUnique: jest.fn() } } }));
 jest.mock("@/lib/payments", () => ({
-  findReceivedLivePixPayment: jest.fn(),
-  isLivePixCreationPending: jest.fn(() => false),
-  livePixPaymentMatches: jest.fn(),
+  getStripePaymentIntent: jest.fn(),
+  isStripeCreationPending: jest.fn((id) => id === "stripe:creating"),
+  stripePaymentMatches: jest.fn(),
 }));
 
 describe("GET /api/payments/[id]/status", () => {
   const paymentModel = db.payment as unknown as { findUnique: jest.Mock };
-  const transactionModel = db as unknown as { $transaction: jest.Mock };
 
   beforeEach(() => {
     jest.clearAllMocks();
     jest.mocked(requireUser).mockResolvedValue({ id: "player-1" } as never);
   });
 
-  it("returns confirmed status only to a participant who owns an entry", async () => {
+  it("returns local PAID status only to the owner", async () => {
     paymentModel.findUnique.mockResolvedValue({
       status: "PAID",
       userId: "player-1",
       entries: [{ id: "entry-1", userId: "player-1" }],
       entry: null,
     });
-
     const response = await GET(
       new NextRequest("https://example.test/api/payments/payment-1/status"),
       { params: Promise.resolve({ id: "payment-1" }) },
     );
-
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ status: "PAID" });
-    expect(findReceivedLivePixPayment).not.toHaveBeenCalled();
+    expect(getStripePaymentIntent).not.toHaveBeenCalled();
   });
 
   it("does not reveal a payment status to another user", async () => {
@@ -48,55 +43,41 @@ describe("GET /api/payments/[id]/status", () => {
       entries: [{ id: "entry-1", userId: "someone-else" }],
       entry: null,
     });
-
     const response = await GET(
       new NextRequest("https://example.test/api/payments/payment-1/status"),
       { params: Promise.resolve({ id: "payment-1" }) },
     );
-
     expect(response.status).toBe(404);
   });
 
-  it("settles a pending batch only after a received payment is fetched and its reference and amount match", async () => {
-    paymentModel.findUnique
-      .mockResolvedValueOnce({
-        id: "payment-1",
-        userId: "player-1",
-        amountCents: 800,
-        status: "PENDING",
-        provider: "LIVEPIX",
-        providerId: "livepix-reference",
-        entries: [{ id: "entry-1", userId: "player-1" }],
-        entry: null,
-      })
-      .mockResolvedValueOnce({ status: "PAID" });
-    jest.mocked(findReceivedLivePixPayment).mockResolvedValue({
-      id: "provider-id",
-      reference: "livepix-reference",
-      amount: 800,
-      currency: "BRL",
+  it("never marks paid from a client status poll, even when Stripe retrieval reports success", async () => {
+    paymentModel.findUnique.mockResolvedValue({
+      id: "payment-1",
+      userId: "player-1",
+      amountCents: 500,
+      status: "PENDING",
+      provider: "STRIPE",
+      providerId: "pi_123",
+      entries: [{ id: "entry-1", userId: "player-1" }],
+      entry: null,
     });
-    jest.mocked(livePixPaymentMatches).mockReturnValue(true);
-    const paymentUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
-    const entryUpdateMany = jest.fn();
-    transactionModel.$transaction.mockImplementation(async (callback) => callback({
-      payment: { updateMany: paymentUpdateMany },
-      entry: { updateMany: entryUpdateMany },
-    }));
+    jest.mocked(getStripePaymentIntent).mockResolvedValue({
+      id: "pi_123",
+      amount: 500,
+      amountReceived: 500,
+      currency: "brl",
+      status: "succeeded",
+      clientSecret: "pi_123_secret_client",
+      paymentId: "payment-1",
+      userId: "player-1",
+    });
+    jest.mocked(stripePaymentMatches).mockReturnValue(true);
 
     const response = await GET(
       new NextRequest("https://example.test/api/payments/payment-1/status"),
       { params: Promise.resolve({ id: "payment-1" }) },
     );
-
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ status: "PAID" });
-    expect(paymentUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: "payment-1", provider: "LIVEPIX", providerId: "livepix-reference", status: "PENDING" },
-    }));
-    expect(entryUpdateMany).toHaveBeenCalledWith({
-      where: { id: { in: ["entry-1"] }, status: "PENDING" },
-      data: { status: "PAID" },
-    });
+    await expect(response.json()).resolves.toEqual({ status: "PENDING" });
+    expect(paymentModel.findUnique).toHaveBeenCalledTimes(1);
   });
 });

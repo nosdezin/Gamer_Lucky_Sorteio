@@ -26,7 +26,7 @@ export function RetryPaymentButton({ paymentId }: { paymentId: string }) {
   }
 
   return <>
-    {busy && <LoadingOverlay label="Abrindo checkout LivePix..." />}
+    {busy && <LoadingOverlay label="Preparando pagamento Stripe..." />}
     {error && <p className="form-error" role="alert">{error}</p>}
     <button className="button button-primary button-wide" onClick={retry} disabled={busy}>Tentar abrir checkout</button>
   </>;
