@@ -21,11 +21,22 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Formulário inválido." }, { status: 400 });
     }
 
+    let platforms: unknown = undefined;
+    const rawPlatforms = form.get("platforms");
+    if (typeof rawPlatforms === "string") {
+      try {
+        platforms = JSON.parse(rawPlatforms);
+      } catch {
+        return NextResponse.json({ error: "Seleção de plataformas inválida." }, { status: 400 });
+      }
+    }
+
     const body: unknown = {
       title: form.get("title"),
       description: form.get("description"),
       prize: form.get("prize"),
       platform: form.get("platform"),
+      platforms,
       priceCents: Number(form.get("priceCents")),
       entryLimit: Number(form.get("entryLimit")),
     };
@@ -53,6 +64,7 @@ export async function POST(request: NextRequest) {
         return transaction.raffle.create({
           data: {
             ...parsed.data,
+            platforms: JSON.stringify(parsed.data.platforms),
             imageUrl: null,
             imageAssetId: imageAsset?.id ?? null,
           },
@@ -76,6 +88,7 @@ export async function POST(request: NextRequest) {
           title: parsed.data.title,
           prize: parsed.data.prize,
           platform: parsed.data.platform,
+          platforms: JSON.stringify(parsed.data.platforms),
           priceCents: parsed.data.priceCents,
           createdAt: raffle.createdAt,
         });

@@ -10,6 +10,7 @@ type SearchRaffle = {
   prize: string;
   description: string;
   platform: string;
+  platforms?: string;
   imageUrl: string | null;
   imageAssetId: string | null;
   priceCents: number;

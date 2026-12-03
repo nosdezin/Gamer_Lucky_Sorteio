@@ -16,4 +16,10 @@ describe("raffle search", () => {
   it("keeps all raffles visible for an empty query", () => {
     expect(matchesRaffleSearch(raffle, "  ")).toBe(true);
   });
+
+  it("searches across all selected platform labels", () => {
+    const multiPlatform = { ...raffle, platforms: '["STEAM","EPIC","GOG"]' };
+    expect(matchesRaffleSearch(multiPlatform, "epic games")).toBe(true);
+    expect(matchesRaffleSearch(multiPlatform, "gog")).toBe(true);
+  });
 });

@@ -48,6 +48,11 @@ describe("new raffle email notifications", () => {
     expect(newRaffleEmail({ ...raffle, prize: "Jogo\r\nBcc: other@example.com" }, "Player").subject).not.toMatch(/[\r\n]/);
   });
 
+  it("lists all selected platform tags in new raffle announcements", () => {
+    const email = newRaffleEmail({ ...raffle, platforms: '["STEAM","EPIC"]' }, "Player");
+    expect(email.html).toContain("Steam · Epic Games");
+  });
+
   it("sends a separate notification to each registered user without exposing other addresses", async () => {
     userFindMany.mockResolvedValueOnce([
       { id: "u1", name: "Player One", email: "one@example.com" },

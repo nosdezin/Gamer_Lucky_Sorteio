@@ -1,6 +1,6 @@
 # Gamer Lucky
 
-Aplicação Next.js de sorteios de chaves Steam e Epic Games, com Prisma, SQLite no desenvolvimento e PostgreSQL/Supabase em produção.
+Aplicação Next.js de sorteios de jogos em múltiplas plataformas, com Prisma, SQLite no desenvolvimento e PostgreSQL/Supabase em produção.
 
 ## Desenvolvimento
 
@@ -97,7 +97,8 @@ Esse erro significa que o código implantado consulta uma coluna que não existe
      '20261128000000_gamer_lucky',
      '20261129000000_account_recovery_and_payment_groups',
      '20261130000000_payment_owner',
-     '20261202220000_stripe_payments'
+     '20261202220000_stripe_payments',
+     '20261202233000_raffle_platform_tags'
    )
    ORDER BY migration_name;
    ```
@@ -176,6 +177,14 @@ Remova de Vercel → **Settings → Environment Variables** as variáveis do pro
 ## Build e migrations Supabase
 
 O erro `EMAXCONNSESSION` ocorre quando o Session Pooler Supabase esgota o limite de clientes. A build da Vercel não executa `db push`: `vercel.json` usa `npm run build:supabase`, que gera o Prisma Client e executa o Next.js sem acessar ou alterar o banco. Migrations devem ser versionadas e executadas manualmente uma vez com `DIRECT_URL`, nunca em cada build ou simultaneamente em deploys concorrentes. Para runtime serverless, use `DATABASE_URL` com Transaction Pooler (`:6543`, `pgbouncer=true`) conforme a seção Supabase.
+
+## Tags de plataforma de sorteios
+
+Cada sorteio agora armazena várias plataformas curadas (Steam, Epic Games, GOG, Xbox, PlayStation, Nintendo, EA app, Ubisoft Connect, Battle.net, itch.io e Outra plataforma). O campo legado `Raffle.platform` permanece e guarda a primeira tag para compatibilidade; o novo `Raffle.platforms` guarda a lista serializada. A migration adiciona a coluna e copia o valor antigo, sem apagar ou recriar sorteios.
+
+Antes de publicar o novo código em produção, faça um backup e aplique a migration Supabase **uma vez**, usando `DIRECT_URL` apropriada e depois da confirmação de que o histórico `_prisma_migrations` está alinhado: `npm run db:supabase:migrate`. Em seguida valide o schema e só então faça o deploy. Não use `db push` em produção nem execute a migration em cada build.
+
+Para SQLite local, se o banco já existe e ainda não tem a coluna `Raffle.platforms`, faça backup do arquivo `.db` e execute `sqlite3 caminho/do/banco.db < prisma/sqlite-migrations/20261202233000_raffle_platform_tags.sql` uma única vez. Não reaplique o SQL se a coluna já existir. Para um banco de desenvolvimento descartável/novo, `npm run db:push` aplica o schema atual diretamente.
 
 ## Comandos
 

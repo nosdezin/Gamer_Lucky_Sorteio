@@ -7,6 +7,7 @@ import { LogoutButton } from "@/components/logout-button";
 import { RaffleCard } from "@/components/raffle-card";
 import { EntryHistoryNumbers } from "@/components/entry-history-numbers";
 import { PendingPaymentsActions } from "@/components/pending-payments-actions";
+import { RafflePlatformBadges } from "@/components/raffle-platform-badges";
 
 export const dynamic = "force-dynamic";
 
@@ -45,8 +46,8 @@ export default async function DashboardPage({ searchParams }: { searchParams?: P
   ]);
   return <main className="dashboard-page wrap"><div className="dashboard-top"><div><p className="eyebrow">SEU ESPAÇO</p><h1>Olá, {user.name.split(" ")[0]} <span>✦</span></h1><p>Acompanhe seus números e fique de olho nas próximas chances.</p></div><LogoutButton /></div>
     {showPaymentConfirmed && <div className="payment-confirmed-banner" role="status"><strong>Pagamento confirmado!</strong><span>Seus números agora aparecem como pagos no histórico abaixo.</span></div>}
-    <div className="stat-grid"><article><span>Sorteios que participei</span><strong>{entries.length}</strong><small>inclui sorteios finalizados</small></article><article><span>Aguardando pagamento</span><strong>{pendingEntries.length}</strong><small>confirme para participar</small></article><article><span>Jogos em sorteio</span><strong>{openCount}</strong><small>novas chances para você</small></article></div>
-    <div className="section-heading dashboard-heading"><div><p className="eyebrow">SUA JORNADA</p><h2>Sorteios que participei</h2><p className="dashboard-section-note">Seu histórico inclui sorteios em andamento e finalizados.</p></div></div>
+    <div className="stat-grid"><article><span>Meus sorteios</span><strong>{entries.length}</strong><small>inclui sorteios finalizados</small></article><article><span>Aguardando pagamento</span><strong>{pendingEntries.length}</strong><small>confirme para participar</small></article><article><span>Jogos em sorteio</span><strong>{openCount}</strong><small>novas chances para você</small></article></div>
+    <div className="section-heading dashboard-heading"><div><p className="eyebrow">SUA JORNADA</p><h2>Meus sorteios</h2><p className="dashboard-section-note">Seu histórico inclui sorteios em andamento e finalizados.</p></div></div>
     {groupedEntries.length ? <div className="entries-list">{groupedEntries.map((group) => {
       const raffle = group.raffle;
       const won = raffle.status === "DRAWN" && raffle.winnerUserId === user.id;
@@ -60,7 +61,7 @@ export default async function DashboardPage({ searchParams }: { searchParams?: P
       return <article key={raffle.id} className="entry-history-card">
         <Link href={`/sorteios/${raffle.id}`} className="entry-history-link" aria-label={`Ver sorteio ${raffle.title}${won ? ", você venceu" : ""}`}>
           {raffle.imageAssetId || raffle.imageUrl ? <Image className="entry-raffle-image" src={raffle.imageAssetId ? `/api/images/${raffle.imageAssetId}` : raffle.imageUrl!} alt="" width={76} height={54} unoptimized /> : <span className="entry-raffle-image entry-raffle-placeholder" aria-hidden="true">✦</span>}
-          <div className="entry-info"><span className="platform-badge">{raffle.platform === "EPIC" ? "EPIC GAMES" : "STEAM"}</span><h3>{raffle.title}</h3><p>{raffle.prize} · Participação desde {new Date(group.entries.at(-1)!.createdAt).toLocaleDateString("pt-BR")}</p></div>
+          <div className="entry-info"><RafflePlatformBadges platforms={raffle.platforms} platform={raffle.platform} /><h3>{raffle.title}</h3><p>{raffle.prize} · Participação desde {new Date(group.entries.at(-1)!.createdAt).toLocaleDateString("pt-BR")}</p></div>
           <div className="entry-history-status"><span className={`status-pill ${raffle.status === "DRAWN" ? "status-closed" : "status-live"}`}>{raffle.status === "DRAWN" ? "Finalizado" : "Em andamento"}</span>{won && <span className="status-pill winner-status">Você venceu!</span>}</div>
         </Link>
         <EntryHistoryNumbers numbers={group.entries.map((entry) => ({

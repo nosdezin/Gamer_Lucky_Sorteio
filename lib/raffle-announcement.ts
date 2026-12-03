@@ -1,11 +1,13 @@
 import { db } from "@/lib/db";
 import { isEmailConfigured, sendBrandedEmail } from "@/lib/email";
+import { getRafflePlatformLabel, getRafflePlatforms } from "@/lib/raffle-platforms";
 
 type NewRaffle = {
   id: string;
   title: string;
   prize: string;
   platform: string;
+  platforms?: string;
   priceCents: number;
   createdAt: Date;
 };
@@ -24,7 +26,10 @@ export function newRaffleEmail(input: NewRaffle, name: string) {
   const game = escapeHtml(input.prize);
   const title = escapeHtml(input.title);
   const greeting = escapeHtml(name);
-  const platform = input.platform === "EPIC" ? "Epic Games Store" : "Steam";
+  const platform = getRafflePlatforms(input.platforms, input.platform)
+    .map(getRafflePlatformLabel)
+    .map(escapeHtml)
+    .join(" · ");
   const price = input.priceCents === 0
     ? "Grátis"
     : (input.priceCents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Elements, PaymentElement, useElements, useStripe } from "@stripe/react-stripe-js";
 import { loadStripe } from "@stripe/stripe-js";
+import { LoadingOverlay } from "@/components/loading-overlay";
 
 const publishableKey = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;
 const stripePromise = publishableKey ? loadStripe(publishableKey) : null;
@@ -38,15 +39,12 @@ function PaymentForm({ paymentId }: { paymentId: string }) {
   }
 
   return <form onSubmit={submit} className="stripe-payment-form">
+    {!elementsReady && <LoadingOverlay label="Carregando opções de pagamento..." />}
     <section className="payment-methods-panel" aria-label="Métodos de pagamento">
       <div className="payment-methods-heading">
         <span className="eyebrow">MÉTODO DE PAGAMENTO</span>
         <p>Cartão ou Pix, conforme disponibilidade da sua conta Stripe.</p>
       </div>
-      {!elementsReady && <div className="payment-elements-loading" role="status" aria-live="polite">
-        <span className="loading-spinner loading-spinner-small" aria-hidden="true" />
-        <span>Carregando opções de pagamento...</span>
-      </div>}
       <div className={elementsReady ? "" : "payment-elements-hidden"}>
         <PaymentElement onReady={() => setElementsReady(true)} />
       </div>
@@ -94,10 +92,7 @@ export function StripePaymentForm({ paymentId }: { paymentId: string }) {
       <p>Não faça outro pagamento. A Stripe está processando a cobrança; o painel será atualizado após a validação do webhook.</p>
     </div>;
   }
-  if (!clientSecret) return <div className="payment-loading-area" role="status" aria-live="polite">
-    <span className="loading-spinner" aria-hidden="true" />
-    <span>Carregando opções de pagamento seguras...</span>
-  </div>;
+  if (!clientSecret) return <LoadingOverlay label="Carregando opções de pagamento seguras..." />;
 
   return <Elements stripe={stripePromise} options={{ clientSecret }}>
     <PaymentForm paymentId={paymentId} />

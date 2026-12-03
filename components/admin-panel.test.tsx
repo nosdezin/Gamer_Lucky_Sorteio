@@ -18,6 +18,7 @@ const raffles = [{
   imageUrl: null,
   imageAssetId: null,
   platform: "STEAM",
+  platforms: '["STEAM","EPIC"]',
   priceCents: 500,
   entryLimit: 20,
   status: "OPEN" as const,
@@ -64,14 +65,14 @@ describe("admin raffle action loading states", () => {
       drawButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
 
-    expect(container.querySelector(".account-loading")?.textContent).toContain("Sorteando número");
+    expect(document.body.querySelector(".account-loading")?.textContent).toContain("Sorteando número");
     expect(drawButton!.disabled).toBe(true);
 
     await act(async () => {
       resolveFetch?.({ ok: true, json: async () => ({ number: 4 }) } as Response);
     });
 
-    expect(container.querySelector(".account-loading")).toBeNull();
+    expect(document.body.querySelector(".account-loading")).toBeNull();
     expect(mockRefresh).toHaveBeenCalledTimes(1);
   });
 
@@ -91,19 +92,25 @@ describe("admin raffle action loading states", () => {
       const input = form!.elements.namedItem(name) as HTMLInputElement | HTMLTextAreaElement;
       input.value = value;
     }
+    const epicPlatform = [...form!.querySelectorAll<HTMLInputElement>(".platform-option input")]
+      .find((input) => input.parentElement?.textContent?.includes("Epic Games"));
+    expect(epicPlatform).toBeDefined();
+    await act(async () => epicPlatform!.click());
 
     await act(async () => {
       form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
 
-    expect(container.querySelector(".account-loading")?.textContent).toContain("Criando sorteio");
+    const requestBody = (global.fetch as jest.Mock).mock.calls[0][1].body as FormData;
+    expect(JSON.parse(String(requestBody.get("platforms")))).toEqual(["STEAM", "EPIC"]);
+    expect(document.body.querySelector(".account-loading")?.textContent).toContain("Criando sorteio");
     expect((form!.querySelector('button[type="submit"]') as HTMLButtonElement)?.disabled).toBe(true);
 
     await act(async () => {
       resolveFetch?.({ ok: true, json: async () => ({ id: "created" }) } as Response);
     });
 
-    expect(container.querySelector(".account-loading")).toBeNull();
+    expect(document.body.querySelector(".account-loading")).toBeNull();
     expect(mockRefresh).toHaveBeenCalledTimes(1);
   });
 });

@@ -41,8 +41,10 @@ describe("account transition loaders", () => {
       form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
 
-    expect(container.querySelector(".account-loading .loading-spinner")).not.toBeNull();
-    expect(container.querySelector('[role="status"]')?.textContent).toContain("Entrando");
+    const overlay = document.body.querySelector(".account-loading");
+    expect(overlay?.querySelector(".loading-spinner")).not.toBeNull();
+    expect(overlay?.textContent).toContain("Entrando");
+    expect(container.querySelector(".account-loading")).toBeNull();
   });
 
   it("shows a spinner while the logout request is unresolved", async () => {
@@ -56,7 +58,9 @@ describe("account transition loaders", () => {
       button!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
 
-    expect(container.querySelector(".account-loading .loading-spinner")).not.toBeNull();
-    expect(container.querySelector('[role="status"]')?.textContent).toContain("Saindo");
+    const overlay = document.body.querySelector(".account-loading");
+    expect(overlay?.querySelector(".loading-spinner")).not.toBeNull();
+    expect(overlay?.textContent).toContain("Saindo");
+    expect(container.querySelector(".account-loading")).toBeNull();
   });
 });

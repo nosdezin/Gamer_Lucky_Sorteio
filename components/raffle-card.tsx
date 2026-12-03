@@ -1,7 +1,8 @@
 import Link from "next/link";
 import Image from "next/image";
+import { RafflePlatformBadges } from "@/components/raffle-platform-badges";
 
-export function RaffleCard({ raffle }: { raffle: { id: string; title: string; prize: string; platform: string; imageUrl: string | null; imageAssetId: string | null; priceCents: number; entryLimit: number; entries: { id: string }[] } }) {
+export function RaffleCard({ raffle }: { raffle: { id: string; title: string; prize: string; platform: string; platforms?: string; imageUrl: string | null; imageAssetId: string | null; priceCents: number; entryLimit: number; entries: { id: string }[] } }) {
   const price = raffle.priceCents === 0 ? "Grátis" : (raffle.priceCents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
   return (
     <article className="raffle-card">
@@ -10,7 +11,7 @@ export function RaffleCard({ raffle }: { raffle: { id: string; title: string; pr
         <span className="badge badge-live">● Em andamento</span>
       </Link>
       <div className="raffle-card-content">
-        <span className="platform-badge">{raffle.platform === "EPIC" ? "EPIC GAMES" : "STEAM"}</span>
+        <RafflePlatformBadges platforms={raffle.platforms} platform={raffle.platform} />
         <p className="eyebrow game-eyebrow">CHAVE DE JOGO</p>
         <h3 title={raffle.prize}>{raffle.prize}</h3>
         <p className="raffle-card-title" title={raffle.title}>{raffle.title}</p>

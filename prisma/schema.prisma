@@ -51,6 +51,7 @@ model Raffle {
   description  String
   prize        String
   platform     String       @default("STEAM")
+  platforms    String       @default("[\"STEAM\"]")
   imageUrl     String?
   imageAssetId String?      @unique
   priceCents   Int          @default(0)

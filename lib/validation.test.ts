@@ -20,7 +20,22 @@ describe("server-side input validation", () => {
   it("rejects invalid raffle limits", () => {
     const base = { title: "Chave de jogo", description: "Descrição suficiente para o sorteio.", prize: "Hollow Knight", platform: "STEAM", priceCents: 0, entryLimit: 50 };
     expect(raffleSchema.safeParse({ ...base, entryLimit: 501 }).success).toBe(false);
-    expect(raffleSchema.safeParse({ ...base, platform: "OTHER" }).success).toBe(false);
+    expect(raffleSchema.safeParse({ ...base, platform: "UNLISTED" }).success).toBe(false);
+  });
+
+  it("accepts multiple curated platforms and preserves the single-platform legacy input", () => {
+    const base = { title: "Chave de jogo", description: "Descrição suficiente para o sorteio.", prize: "Hollow Knight", priceCents: 0, entryLimit: 50 };
+    expect(raffleSchema.safeParse({ ...base, platform: "STEAM", platforms: ["STEAM", "EPIC"] })).toMatchObject({
+      success: true,
+      data: { platform: "STEAM", platforms: ["STEAM", "EPIC"] },
+    });
+    expect(raffleSchema.safeParse({ ...base, platform: "EPIC" })).toMatchObject({
+      success: true,
+      data: { platform: "EPIC", platforms: ["EPIC"] },
+    });
+    expect(raffleSchema.safeParse({ ...base, platforms: ["STEAM", "UNLISTED"] }).success).toBe(false);
+    expect(raffleSchema.safeParse({ ...base, platforms: [] }).success).toBe(false);
+    expect(raffleSchema.safeParse({ ...base, platforms: ["STEAM", "STEAM"] }).success).toBe(false);
   });
 
   it("requires a number for fixed draws", () => {

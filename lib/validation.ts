@@ -45,13 +45,38 @@ export const profileSchema = z.object({
   }
 });
 
+const rafflePlatformSchema = z.enum([
+  "STEAM",
+  "EPIC",
+  "GOG",
+  "XBOX",
+  "PLAYSTATION",
+  "NINTENDO",
+  "EA_APP",
+  "UBISOFT_CONNECT",
+  "BATTLE_NET",
+  "ITCH_IO",
+  "OTHER",
+]);
+
 export const raffleSchema = z.object({
   title: z.string().trim().min(3).max(100),
   description: z.string().trim().min(10).max(3000),
   prize: z.string().trim().min(2).max(160),
-  platform: z.enum(["STEAM", "EPIC"]),
+  platform: rafflePlatformSchema.optional(),
+  platforms: z.array(rafflePlatformSchema).min(1).max(10).optional(),
   priceCents: z.number().int().min(0).max(100_000_000),
   entryLimit: z.number().int().min(2).max(500),
+}).superRefine((value, context) => {
+  if (!value.platforms?.length && !value.platform) {
+    context.addIssue({ code: "custom", path: ["platforms"], message: "Selecione ao menos uma plataforma." });
+  }
+  if (value.platforms && new Set(value.platforms).size !== value.platforms.length) {
+    context.addIssue({ code: "custom", path: ["platforms"], message: "Remova plataformas repetidas." });
+  }
+}).transform((value) => {
+  const platforms = value.platforms ?? [value.platform ?? "STEAM"];
+  return { ...value, platform: platforms[0], platforms };
 });
 
 const entryNumberSchema = z.number().int().min(1).max(500);

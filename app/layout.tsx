@@ -6,7 +6,7 @@ import { getCurrentUser } from "@/lib/auth";
 
 export const metadata: Metadata = {
   title: "Gamer Lucky — chaves de jogos, sua próxima vitória",
-  description: "Participe de sorteios de chaves de jogos Steam e Epic Games. Escolha seu número e acompanhe tudo com transparência.",
+  description: "Participe de sorteios de chaves de jogos em várias plataformas. Escolha seu número e acompanhe tudo com transparência.",
   applicationName: "Gamer Lucky",
   icons: {
     icon: "/icon.svg",
