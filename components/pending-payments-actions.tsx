@@ -5,10 +5,12 @@ import { useRouter } from "next/navigation";
 import { LoadingOverlay } from "@/components/loading-overlay";
 
 export function PendingPaymentsActions({
+  raffleId,
   entryCount,
   totalCents,
   canCancel,
 }: {
+  raffleId: string;
   entryCount: number;
   totalCents: number;
   canCancel: boolean;
@@ -25,7 +27,11 @@ export function PendingPaymentsActions({
     setError("");
     setNotice("");
     try {
-      const response = await fetch("/api/payments/pending/pay-all", { method: "POST" });
+      const response = await fetch("/api/payments/pending/pay-all", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ raffleId }),
+      });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Não foi possível gerar o pagamento.");
       router.push(`/payment/${result.paymentId}`);
@@ -42,7 +48,11 @@ export function PendingPaymentsActions({
     setError("");
     setNotice("");
     try {
-      const response = await fetch("/api/payments/pending/cancel-all", { method: "POST" });
+      const response = await fetch("/api/payments/pending/cancel-all", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ raffleId }),
+      });
       const result = await response.json();
       const notices: string[] = [];
       if (result.cancelledEntries > 0) {

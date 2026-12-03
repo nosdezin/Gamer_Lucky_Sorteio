@@ -14,6 +14,7 @@ function PaymentForm({ paymentId }: { paymentId: string }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [elementsReady, setElementsReady] = useState(false);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -37,11 +38,26 @@ function PaymentForm({ paymentId }: { paymentId: string }) {
   }
 
   return <form onSubmit={submit} className="stripe-payment-form">
-    <PaymentElement />
+    <section className="payment-methods-panel" aria-label="Métodos de pagamento">
+      <div className="payment-methods-heading">
+        <span className="eyebrow">MÉTODO DE PAGAMENTO</span>
+        <p>Cartão ou Pix, conforme disponibilidade da sua conta Stripe.</p>
+      </div>
+      {!elementsReady && <div className="payment-elements-loading" role="status" aria-live="polite">
+        <span className="loading-spinner loading-spinner-small" aria-hidden="true" />
+        <span>Carregando opções de pagamento...</span>
+      </div>}
+      <div className={elementsReady ? "" : "payment-elements-hidden"}>
+        <PaymentElement onReady={() => setElementsReady(true)} />
+      </div>
+    </section>
     {error && <p className="form-error" role="alert">{error}</p>}
-    <button className="button button-primary button-wide" type="submit" disabled={!stripe || busy}>
-      {busy ? "Processando..." : "Continuar para pagar"}
-    </button>
+    <div className="payment-submit-panel">
+      <button className="button button-primary button-wide" type="submit" disabled={!stripe || busy || !elementsReady}>
+        {busy ? "Processando..." : "Continuar para pagar"}
+      </button>
+      {busy && <p className="payment-inline-status" role="status" aria-live="polite">Preparando confirmação segura...</p>}
+    </div>
   </form>;
 }
 
@@ -78,7 +94,10 @@ export function StripePaymentForm({ paymentId }: { paymentId: string }) {
       <p>Não faça outro pagamento. A Stripe está processando a cobrança; o painel será atualizado após a validação do webhook.</p>
     </div>;
   }
-  if (!clientSecret) return <p className="auth-muted" role="status">Carregando opções de pagamento seguras…</p>;
+  if (!clientSecret) return <div className="payment-loading-area" role="status" aria-live="polite">
+    <span className="loading-spinner" aria-hidden="true" />
+    <span>Carregando opções de pagamento seguras...</span>
+  </div>;
 
   return <Elements stripe={stripePromise} options={{ clientSecret }}>
     <PaymentForm paymentId={paymentId} />

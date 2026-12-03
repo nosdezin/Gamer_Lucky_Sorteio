@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { errorResponse } from "@/lib/http";
@@ -20,11 +20,16 @@ type PendingPayment = {
   entryId: string | null;
 };
 
-export async function POST() {
+export async function POST(request: NextRequest) {
   try {
     const user = await requireUser();
+    const body = await request.json().catch(() => ({})) as { raffleId?: unknown };
+    const raffleId = typeof body.raffleId === "string" && body.raffleId.trim() ? body.raffleId : undefined;
+    if (!raffleId) {
+      return NextResponse.json({ error: "Informe o sorteio cujas reservas serão canceladas.", cancelledEntries: 0 }, { status: 400 });
+    }
     const entries = await db.entry.findMany({
-      where: { userId: user.id, status: "PENDING" },
+      where: { userId: user.id, status: "PENDING", ...(raffleId ? { raffleId } : {}) },
       include: { paymentBatch: true, payment: true },
     });
     if (!entries.length) {

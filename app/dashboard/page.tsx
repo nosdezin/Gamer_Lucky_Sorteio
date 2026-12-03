@@ -28,14 +28,6 @@ export default async function DashboardPage({ searchParams }: { searchParams?: P
     return groups;
   }, new Map<string, { raffle: (typeof entries)[number]["raffle"]; entries: typeof entries }>()).values());
   const pendingEntries = entries.filter((entry) => entry.status === "PENDING");
-  const pendingTotalCents = pendingEntries.reduce((sum, entry) => sum + entry.raffle.priceCents, 0);
-  const canCancelPendingEntries = pendingEntries.every((entry) =>
-    (() => {
-      const payment = entry.paymentBatch ?? entry.payment;
-      return !payment?.providerId ||
-        (payment.provider === "STRIPE" && payment.providerId !== "stripe:creating");
-    })(),
-  );
   const confirmedPayment = params?.payment ? await db.payment.findUnique({
     where: { id: params.payment },
     include: { entries: { select: { userId: true } }, entry: { select: { userId: true } } },
@@ -54,11 +46,17 @@ export default async function DashboardPage({ searchParams }: { searchParams?: P
   return <main className="dashboard-page wrap"><div className="dashboard-top"><div><p className="eyebrow">SEU ESPAÇO</p><h1>Olá, {user.name.split(" ")[0]} <span>✦</span></h1><p>Acompanhe seus números e fique de olho nas próximas chances.</p></div><LogoutButton /></div>
     {showPaymentConfirmed && <div className="payment-confirmed-banner" role="status"><strong>Pagamento confirmado!</strong><span>Seus números agora aparecem como pagos no histórico abaixo.</span></div>}
     <div className="stat-grid"><article><span>Sorteios que participei</span><strong>{entries.length}</strong><small>inclui sorteios finalizados</small></article><article><span>Aguardando pagamento</span><strong>{pendingEntries.length}</strong><small>confirme para participar</small></article><article><span>Jogos em sorteio</span><strong>{openCount}</strong><small>novas chances para você</small></article></div>
-    {pendingEntries.length > 0 && <PendingPaymentsActions entryCount={pendingEntries.length} totalCents={pendingTotalCents} canCancel={canCancelPendingEntries} />}
     <div className="section-heading dashboard-heading"><div><p className="eyebrow">SUA JORNADA</p><h2>Sorteios que participei</h2><p className="dashboard-section-note">Seu histórico inclui sorteios em andamento e finalizados.</p></div></div>
     {groupedEntries.length ? <div className="entries-list">{groupedEntries.map((group) => {
       const raffle = group.raffle;
       const won = raffle.status === "DRAWN" && raffle.winnerUserId === user.id;
+      const pendingForRaffle = group.entries.filter((entry) => entry.status === "PENDING");
+      const pendingTotalCents = pendingForRaffle.reduce((sum) => sum + raffle.priceCents, 0);
+      const canCancelPendingEntries = pendingForRaffle.every((entry) => {
+        const payment = entry.paymentBatch ?? entry.payment;
+        return !payment?.providerId ||
+          (payment.provider === "STRIPE" && payment.providerId !== "stripe:creating");
+      });
       return <article key={raffle.id} className="entry-history-card">
         <Link href={`/sorteios/${raffle.id}`} className="entry-history-link" aria-label={`Ver sorteio ${raffle.title}${won ? ", você venceu" : ""}`}>
           {raffle.imageAssetId || raffle.imageUrl ? <Image className="entry-raffle-image" src={raffle.imageAssetId ? `/api/images/${raffle.imageAssetId}` : raffle.imageUrl!} alt="" width={76} height={54} unoptimized /> : <span className="entry-raffle-image entry-raffle-placeholder" aria-hidden="true">✦</span>}
@@ -69,6 +67,12 @@ export default async function DashboardPage({ searchParams }: { searchParams?: P
           label: `#${String(entry.number).padStart(2, "0")} · ${entry.status === "PAID" ? "Pago" : (entry.paymentBatch?.status ?? entry.payment?.status) === "FAILED" ? "Não pago" : "Pendente"}`,
           paid: entry.status === "PAID",
         }))} />
+        {pendingForRaffle.length > 0 && <PendingPaymentsActions
+          raffleId={raffle.id}
+          entryCount={pendingForRaffle.length}
+          totalCents={pendingTotalCents}
+          canCancel={canCancelPendingEntries}
+        />}
       </article>;
     })}</div> : <div className="empty-card"><h3>Seus números vão aparecer aqui</h3><p>Escolha um jogo e dê o primeiro passo.</p></div>}
     <div className="section-heading dashboard-heading"><div><p className="eyebrow">NOVAS CHANCES</p><h2>Jogos em sorteio</h2></div>{openCount > 6 && <Link href="/sorteios" className="text-link">Ver todos ({openCount}) →</Link>}</div>

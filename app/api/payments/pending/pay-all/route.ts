@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { errorResponse } from "@/lib/http";
@@ -29,9 +29,9 @@ function linkedPayment(entry: PendingEntry) {
   return entry.paymentBatch ?? entry.payment;
 }
 
-async function getPendingEntries(userId: string) {
+async function getPendingEntries(userId: string, raffleId?: string) {
   return db.entry.findMany({
-    where: { userId, status: "PENDING" },
+    where: { userId, status: "PENDING", ...(raffleId ? { raffleId } : {}) },
     include: { raffle: { select: { id: true, title: true, priceCents: true } }, paymentBatch: true, payment: true },
     orderBy: [{ createdAt: "asc" }, { number: "asc" }],
   }) as Promise<PendingEntry[]>;
@@ -81,10 +81,15 @@ async function cancelExistingStripeIntents(
   return true;
 }
 
-export async function POST() {
+export async function POST(request: NextRequest) {
   let claimedPaymentId: string | null = null;
   try {
     const user = await requireUser();
+    const body = await request.json().catch(() => ({})) as { raffleId?: unknown };
+    const raffleId = typeof body.raffleId === "string" && body.raffleId.trim() ? body.raffleId : undefined;
+    if (!raffleId) {
+      return NextResponse.json({ error: "Informe o sorteio cujo pagamento será criado." }, { status: 400 });
+    }
     if (!isStripeConfigured()) {
       const readiness = getStripeReadiness();
       return NextResponse.json({
@@ -94,7 +99,7 @@ export async function POST() {
       }, { status: 503 });
     }
 
-    let pendingEntries = await getPendingEntries(user.id);
+    let pendingEntries = await getPendingEntries(user.id, raffleId);
     if (!pendingEntries.length) {
       return NextResponse.json({ error: "Você não tem números aguardando pagamento." }, { status: 409 });
     }
@@ -111,7 +116,7 @@ export async function POST() {
         error: "Uma cobrança ativa não pôde ser cancelada antes de consolidar os pagamentos. Nenhum novo pagamento foi criado; atualize o painel após a confirmação do webhook.",
       }, { status: 409 });
     }
-    pendingEntries = await getPendingEntries(user.id);
+    pendingEntries = await getPendingEntries(user.id, raffleId);
     if (!pendingEntries.length) {
       return NextResponse.json({ error: "Não há mais números aguardando pagamento." }, { status: 409 });
     }
@@ -135,7 +140,7 @@ export async function POST() {
 
     const reservation = await db.$transaction(async (transaction) => {
       const currentEntries = await transaction.entry.findMany({
-        where: { userId: user.id, status: "PENDING" },
+        where: { userId: user.id, status: "PENDING", ...(raffleId ? { raffleId } : {}) },
         include: { raffle: { select: { id: true, title: true, priceCents: true } }, paymentBatch: true, payment: true },
         orderBy: [{ createdAt: "asc" }, { number: "asc" }],
       }) as PendingEntry[];

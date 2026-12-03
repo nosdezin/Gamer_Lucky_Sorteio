@@ -1,4 +1,5 @@
 import { POST } from "@/app/api/payments/pending/pay-all/route";
+import { NextRequest } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import {
@@ -51,6 +52,11 @@ const secondPendingEntry = {
 };
 
 describe("POST /api/payments/pending/pay-all", () => {
+  const request = () => new NextRequest("https://example.test/api/payments/pending/pay-all", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ raffleId: "raffle-1" }),
+  });
   const entryModel = db.entry as unknown as { findMany: jest.Mock };
   const paymentModel = db.payment as unknown as { updateMany: jest.Mock };
   const transactionModel = db as unknown as { $transaction: jest.Mock };
@@ -81,7 +87,7 @@ describe("POST /api/payments/pending/pay-all", () => {
     transactionModel.$transaction.mockImplementation(async (callback) => callback(tx));
     paymentModel.updateMany.mockResolvedValue({ count: 1 });
 
-    const response = await POST();
+    const response = await POST(request());
     const body = await response.json();
 
     expect(response.status).toBe(200);
@@ -158,7 +164,7 @@ describe("POST /api/payments/pending/pay-all", () => {
     transactionModel.$transaction.mockImplementation(async (callback) => callback(tx));
     paymentModel.updateMany.mockResolvedValue({ count: 1 });
 
-    const response = await POST();
+    const response = await POST(request());
 
     expect(response.status).toBe(200);
     expect(getStripePaymentIntent).toHaveBeenCalledTimes(2);
@@ -184,7 +190,7 @@ describe("POST /api/payments/pending/pay-all", () => {
       userId: "player-1",
     });
 
-    const response = await POST();
+    const response = await POST(request());
     await expect(response.json()).resolves.toEqual({ paymentId: "old-payment-1", reused: true });
     expect(response.status).toBe(200);
     expect(getStripePaymentIntent).not.toHaveBeenCalled();
@@ -204,7 +210,7 @@ describe("POST /api/payments/pending/pay-all", () => {
       },
     }]);
 
-    const response = await POST();
+    const response = await POST(request());
     await expect(response.json()).resolves.toEqual({ paymentId: "old-payment-1", reused: true });
     expect(response.status).toBe(200);
     expect(transactionModel.$transaction).not.toHaveBeenCalled();
@@ -221,7 +227,7 @@ describe("POST /api/payments/pending/pay-all", () => {
       },
     }]);
 
-    const response = await POST();
+    const response = await POST(request());
     expect(response.status).toBe(409);
     expect(createStripePaymentIntent).not.toHaveBeenCalled();
     expect(transactionModel.$transaction).not.toHaveBeenCalled();
@@ -237,7 +243,7 @@ describe("POST /api/payments/pending/pay-all", () => {
       },
     }]);
 
-    const response = await POST();
+    const response = await POST(request());
     expect(response.status).toBe(409);
     expect(createStripePaymentIntent).not.toHaveBeenCalled();
   });
@@ -254,7 +260,7 @@ describe("POST /api/payments/pending/pay-all", () => {
       },
     };
     transactionModel.$transaction.mockImplementation(async (callback) => callback(tx));
-    const response = await POST();
+    const response = await POST(request());
     const body = await response.json();
     expect(response.status).toBe(409);
     expect(body.error).toContain("mudaram");

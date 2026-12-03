@@ -1,4 +1,5 @@
 import { POST } from "@/app/api/payments/pending/cancel-all/route";
+import { NextRequest } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import {
@@ -23,6 +24,11 @@ jest.mock("@/lib/payments", () => ({
 }));
 
 describe("POST /api/payments/pending/cancel-all", () => {
+  const request = () => new NextRequest("https://example.test/api/payments/pending/cancel-all", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ raffleId: "raffle-1" }),
+  });
   const entryModel = db.entry as unknown as { findMany: jest.Mock };
   const transactionModel = db as unknown as { $transaction: jest.Mock };
   const stripeIntent = {
@@ -72,7 +78,7 @@ describe("POST /api/payments/pending/cancel-all", () => {
     };
     transactionModel.$transaction.mockImplementation(async (callback) => callback(tx));
 
-    const response = await POST();
+    const response = await POST(request());
     const body = await response.json();
 
     expect(response.status).toBe(200);
@@ -102,7 +108,7 @@ describe("POST /api/payments/pending/cancel-all", () => {
     };
     transactionModel.$transaction.mockImplementation(async (callback) => callback(tx));
 
-    const response = await POST();
+    const response = await POST(request());
     const body = await response.json();
 
     expect(response.status).toBe(409);
@@ -120,7 +126,7 @@ describe("POST /api/payments/pending/cancel-all", () => {
       entry: { deleteMany: jest.fn(), updateMany: jest.fn() },
     }));
 
-    const response = await POST();
+    const response = await POST(request());
     const body = await response.json();
 
     expect(response.status).toBe(409);
@@ -137,7 +143,7 @@ describe("POST /api/payments/pending/cancel-all", () => {
       payment: { updateMany: jest.fn(), findUnique: jest.fn() },
       entry: { deleteMany: jest.fn(), updateMany: jest.fn() },
     }));
-    const response = await POST();
+    const response = await POST(request());
     expect(response.status).toBe(409);
     expect(getStripePaymentIntent).not.toHaveBeenCalled();
     expect(cancelStripePaymentIntent).not.toHaveBeenCalled();
