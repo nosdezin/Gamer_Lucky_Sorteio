@@ -14,6 +14,7 @@ import {
   StripePaymentError,
   stripePaymentMatches,
 } from "@/lib/payments";
+import { expirePendingReservations } from "@/lib/reservations";
 
 type PendingEntry = {
   id: string;
@@ -90,6 +91,7 @@ export async function POST(request: NextRequest) {
     if (!raffleId) {
       return NextResponse.json({ error: "Informe o sorteio cujo pagamento será criado." }, { status: 400 });
     }
+    await expirePendingReservations(new Date(), { userId: user.id, raffleId });
     if (!isStripeConfigured()) {
       const readiness = getStripeReadiness();
       return NextResponse.json({

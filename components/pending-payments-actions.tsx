@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { LoadingOverlay } from "@/components/loading-overlay";
+import { formatBrasiliaDateTime } from "@/lib/reservation-schedule";
 
 export function PendingPaymentsActions({
   raffleId,
@@ -81,7 +82,7 @@ export function PendingPaymentsActions({
       <p className="eyebrow">PAGAMENTO PENDENTE</p>
       <h2>{entryCount} {entryCount === 1 ? "número aguardando" : "números aguardando"}</h2>
       <p>Você pode pagar todos os números em um único checkout Stripe{canCancel ? " ou cancelar as reservas ainda não enviadas." : "."}</p>
-      {paymentDeadline && <p className="reservation-deadline">Pague até <strong>{new Date(paymentDeadline).toLocaleString("pt-BR")}</strong> para manter esses números reservados.</p>}
+      {paymentDeadline && <p className="reservation-deadline">Pague até <strong>{formatBrasiliaDateTime(new Date(paymentDeadline))} (horário de Brasília)</strong> para manter esses números reservados.</p>}
     </div>
     <div className="pending-payments-total"><span>Total a pagar</span><strong>{total}</strong></div>
     <div className="pending-payments-controls">

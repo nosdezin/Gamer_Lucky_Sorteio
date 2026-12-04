@@ -42,5 +42,5 @@ export default async function AdminPage() {
       pendingCount: raffle.entries.filter((entry) => entry.status === "PENDING").length,
     };
   });
-  return <main className="dashboard-page wrap"><div className="dashboard-top"><div><p className="eyebrow">PAINEL DE CONTROLE</p><h1>Olá, {user.name.split(" ")[0]} <span>✦</span></h1><p>Gerencie os sorteios de chaves de jogos.</p></div><LogoutButton /></div><AdminPanel raffles={serialized} /></main>;
+  return <main className="dashboard-page wrap"><div className="dashboard-top"><div><p className="eyebrow">PAINEL DE CONTROLE</p><h1>Olá, {user.name.split(" ")[0]} <span>✦</span></h1><p>Gerencie os sorteios de chaves de jogos.</p></div><LogoutButton /></div><p className="subtle-text">No plano Hobby, as reservas vencem à próxima meia-noite de Brasília, em até 24 horas. No campo de encerramento, a data escolhida vale até 00:00 de Brasília; o horário selecionado será ignorado.</p><AdminPanel raffles={serialized} /></main>;
 }

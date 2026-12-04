@@ -6,45 +6,30 @@ import {
   refundStripePaymentIntent,
   stripePaymentMatches,
 } from "@/lib/payments";
-
-type ExpiringPayment = {
-  id: string;
-  userId: string | null;
-  raffleId: string | null;
-  amountCents: number;
-  status: string;
-  provider: string | null;
-  providerId: string | null;
-  expiredAt: Date | null;
-};
-
-type ExpiringEntry = {
-  id: string;
-  raffleId: string;
-  paymentId: string | null;
-  userId: string;
-  status: "PENDING" | "PAID";
-  expiresAt: Date | null;
-  payment: ExpiringPayment | null;
-  paymentBatch: ExpiringPayment | null;
-};
-
-export function getReservationDeadline(createdAt: Date, endsAt: Date | null) {
-  return new Date(Math.min(
-    createdAt.getTime() + 3 * 24 * 60 * 60 * 1000,
-    endsAt?.getTime() ?? Number.POSITIVE_INFINITY,
-  ));
-}
+import { getReservationDeadline } from "@/lib/reservation-schedule";
 
 export async function expirePendingReservations(
   now = new Date(),
   scope: { userId?: string; raffleId?: string } = {},
 ) {
+  const pendingEntries = await db.entry.findMany({
+    where: { status: "PENDING", ...scope },
+    include: { raffle: { select: { endsAt: true } } },
+  });
+  for (const entry of pendingEntries) {
+    const deadline = getReservationDeadline(entry.createdAt, entry.raffle.endsAt);
+    if (entry.expiresAt && entry.expiresAt <= deadline) continue;
+    await db.entry.updateMany({
+      where: { id: entry.id, status: "PENDING", expiresAt: entry.expiresAt },
+      data: { expiresAt: deadline },
+    });
+  }
+
   const expiredEntries = await db.entry.findMany({
     where: { status: "PENDING", expiresAt: { lte: now }, ...scope },
     include: { paymentBatch: true, payment: true },
     orderBy: { expiresAt: "asc" },
-  }) as ExpiringEntry[];
+  });
   const paymentIds = [...new Set(expiredEntries.map((entry) => entry.paymentBatch?.id ?? entry.payment?.id).filter((id): id is string => Boolean(id)))];
   let releasedEntries = 0;
   let refundPending = 0;

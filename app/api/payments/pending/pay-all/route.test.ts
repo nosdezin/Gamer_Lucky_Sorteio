@@ -9,8 +9,10 @@ import {
   isStripeConfigured,
   stripePaymentMatches,
 } from "@/lib/payments";
+import { expirePendingReservations } from "@/lib/reservations";
 
 jest.mock("@/lib/auth", () => ({ requireUser: jest.fn() }));
+jest.mock("@/lib/reservations", () => ({ expirePendingReservations: jest.fn() }));
 jest.mock("@/lib/db", () => ({
   db: {
     entry: { findMany: jest.fn() },
@@ -64,6 +66,7 @@ describe("POST /api/payments/pending/pay-all", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     jest.mocked(requireUser).mockResolvedValue({ id: "player-1", email: "player@example.com" } as never);
+    jest.mocked(expirePendingReservations).mockResolvedValue({ releasedEntries: 0, refundPending: 0, blockedPayments: 0 });
     jest.mocked(isStripeConfigured).mockReturnValue(true);
     jest.mocked(stripePaymentMatches).mockReturnValue(true);
     entryModel.findMany.mockResolvedValue([firstPendingEntry, secondPendingEntry]);
@@ -91,6 +94,10 @@ describe("POST /api/payments/pending/pay-all", () => {
     const body = await response.json();
 
     expect(response.status).toBe(200);
+    expect(expirePendingReservations).toHaveBeenCalledWith(expect.any(Date), {
+      userId: "player-1",
+      raffleId: "raffle-1",
+    });
     expect(body.paymentId).toBe("combined-payment");
     expect(tx.payment.create).toHaveBeenCalledWith({
       data: { amountCents: 600, userId: "player-1", raffleId: "raffle-1", provider: "STRIPE", providerId: "stripe:creating" },

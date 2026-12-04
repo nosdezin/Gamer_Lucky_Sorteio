@@ -6,6 +6,7 @@ import { raffleSchema } from "@/lib/validation";
 import { isUploadTooLarge, MAX_RAFFLE_IMAGE_BYTES, validateImageFile } from "@/lib/image-upload";
 import { deleteStoredImage, storeLocalImageData, uploadStoredImage } from "@/lib/image-storage";
 import { announceNewRaffle } from "@/lib/raffle-announcement";
+import { isReservationCutoff } from "@/lib/reservation-schedule";
 
 export async function POST(request: NextRequest) {
   try {
@@ -45,6 +46,11 @@ export async function POST(request: NextRequest) {
     if (!parsed.success) return NextResponse.json({ error: "Confira os dados do sorteio." }, { status: 400 });
     if (parsed.data.endsAt && parsed.data.endsAt.getTime() <= Date.now()) {
       return NextResponse.json({ error: "A data de encerramento precisa estar no futuro." }, { status: 400 });
+    }
+    if (parsed.data.endsAt && !isReservationCutoff(parsed.data.endsAt)) {
+      return NextResponse.json({
+        error: "O encerramento deve ser à meia-noite de Brasília (00:00, UTC-3) para coincidir com a limpeza diária de reservas.",
+      }, { status: 400 });
     }
 
     let image;

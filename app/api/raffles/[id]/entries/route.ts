@@ -12,10 +12,9 @@ import {
 } from "@/lib/payments";
 import { entrySchema } from "@/lib/validation";
 import { expirePendingReservations } from "@/lib/reservations";
+import { getReservationDeadline } from "@/lib/reservation-schedule";
 
 const MAX_ENTRIES_PER_USER_PER_RAFFLE = 35;
-const ENTRY_PAYMENT_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
-
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const user = await requireUser();
@@ -56,10 +55,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         throw new Error("Você pode ter no máximo 35 números por sorteio, incluindo os que aguardam pagamento.");
       }
       const now = new Date();
-      const expiresAt = new Date(Math.min(
-        now.getTime() + ENTRY_PAYMENT_WINDOW_MS,
-        currentRaffle.endsAt?.getTime() ?? Number.POSITIVE_INFINITY,
-      ));
+      const expiresAt = getReservationDeadline(now, currentRaffle.endsAt);
       if (expiresAt <= now) throw new Error("O prazo deste sorteio terminou. Não é possível reservar números.");
       const currentTotal = currentRaffle.priceCents * numbers.length;
       if (currentRaffle.priceCents > 0 && currentTotal < 100) {

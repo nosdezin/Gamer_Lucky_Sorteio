@@ -5,11 +5,11 @@ import {
   refundStripePaymentIntent,
   stripePaymentMatches,
 } from "@/lib/payments";
-import { expirePendingReservations, getReservationDeadline } from "@/lib/reservations";
+import { expirePendingReservations } from "@/lib/reservations";
 
 jest.mock("@/lib/db", () => ({
   db: {
-    entry: { findMany: jest.fn() },
+    entry: { findMany: jest.fn(), updateMany: jest.fn() },
     payment: { updateMany: jest.fn() },
     $transaction: jest.fn(),
   },
@@ -22,24 +22,9 @@ jest.mock("@/lib/payments", () => ({
   stripePaymentMatches: jest.fn(),
 }));
 
-describe("raffle reservation deadline", () => {
-  const createdAt = new Date("2026-01-01T12:00:00.000Z");
-
-  it("caps the three-day payment window at the raffle end time", () => {
-    expect(getReservationDeadline(createdAt, new Date("2026-01-03T12:00:00.000Z")))
-      .toEqual(new Date("2026-01-03T12:00:00.000Z"));
-  });
-
-  it("allows the full three-day window when the raffle ends later or has no end date", () => {
-    const threeDaysLater = new Date("2026-01-04T12:00:00.000Z");
-    expect(getReservationDeadline(createdAt, new Date("2026-01-08T12:00:00.000Z"))).toEqual(threeDaysLater);
-    expect(getReservationDeadline(createdAt, null)).toEqual(threeDaysLater);
-  });
-});
-
 describe("expired raffle reservations", () => {
   const mockedDb = db as unknown as {
-    entry: { findMany: jest.Mock };
+    entry: { findMany: jest.Mock; updateMany: jest.Mock };
     payment: { updateMany: jest.Mock };
     $transaction: jest.Mock;
   };
@@ -59,7 +44,9 @@ describe("expired raffle reservations", () => {
     paymentId: "payment-1",
     userId: "player-1",
     status: "PENDING",
+    createdAt: new Date("2026-01-02T02:00:00.000Z"),
     expiresAt: new Date("2026-01-03T12:00:00.000Z"),
+    raffle: { endsAt: null },
     paymentBatch: payment,
     payment: null,
   };
@@ -74,7 +61,9 @@ describe("expired raffle reservations", () => {
     jest.clearAllMocks();
     mockedDb.entry.findMany
       .mockResolvedValueOnce([expiredEntry])
+      .mockResolvedValueOnce([expiredEntry])
       .mockResolvedValueOnce([{ id: "entry-1", expiresAt: expiredEntry.expiresAt, raffleId: "raffle-1", userId: "player-1" }]);
+    mockedDb.entry.updateMany.mockResolvedValue({ count: 1 });
     jest.mocked(getStripePaymentIntent).mockResolvedValue(intent as never);
     jest.mocked(cancelStripePaymentIntent).mockResolvedValue({ ...intent, status: "canceled" } as never);
     jest.mocked(stripePaymentMatches).mockReturnValue(true);
@@ -93,6 +82,10 @@ describe("expired raffle reservations", () => {
     });
 
     expect(cancelStripePaymentIntent).toHaveBeenCalledWith("pi_123");
+    expect(mockedDb.entry.updateMany).toHaveBeenCalledWith({
+      where: { id: "entry-1", status: "PENDING", expiresAt: expiredEntry.expiresAt },
+      data: { expiresAt: new Date("2026-01-02T03:00:00.000Z") },
+    });
     expect(updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { status: "FAILED", expiredAt: now } }));
     expect(deleteMany).toHaveBeenCalledWith({ where: { id: { in: ["entry-1"] }, status: "PENDING" } });
   });

@@ -11,6 +11,9 @@ describe("Payment provider schema migration", () => {
   const sqlitePlatformsMigration = read("prisma/sqlite-migrations/20261202233000_raffle_platform_tags.sql");
   const lifecycleMigration = read("prisma/migrations/20261203000000_raffle_deadlines_refunds/migration.sql");
   const sqliteLifecycleMigration = read("prisma/sqlite-migrations/20261203000000_raffle_deadlines_refunds.sql");
+  const vercelConfig = JSON.parse(read("vercel.json")) as {
+    crons: Array<{ path: string; schedule: string }>;
+  };
 
   it.each([
     ["SQLite", sqliteSchema],
@@ -79,5 +82,11 @@ describe("Payment provider schema migration", () => {
       expect(sql).toMatch(/UPDATE "Payment"/);
       expect(sql).not.toMatch(/DROP TABLE|DROP COLUMN|DELETE FROM/i);
     }
+  });
+
+  it("uses a single daily protected reservation-expiry cron compatible with Vercel Hobby", () => {
+    expect(vercelConfig.crons).toEqual([
+      { path: "/api/cron/expire-reservations", schedule: "0 5 * * *" },
+    ]);
   });
 });

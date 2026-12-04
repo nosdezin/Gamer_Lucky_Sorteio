@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { LoadingOverlay } from "@/components/loading-overlay";
 import { RafflePlatformBadges } from "@/components/raffle-platform-badges";
 import { RAFFLE_PLATFORMS } from "@/lib/raffle-platforms";
+import { raffleEndDateInputToIso } from "@/lib/reservation-schedule";
 
 type RaffleItem = {
   id: string; title: string; prize: string; description: string; imageUrl: string | null; imageAssetId: string | null;
@@ -94,13 +95,13 @@ export function AdminPanel({ raffles }: { raffles: RaffleItem[] }) {
     payload.append("platforms", JSON.stringify(selectedPlatforms));
     const rawEndsAt = String(form.get("endsAt") ?? "");
     if (rawEndsAt) {
-      const localEndsAt = new Date(rawEndsAt);
-      if (Number.isNaN(localEndsAt.getTime()) || localEndsAt.getTime() <= Date.now()) {
+      const endsAt = raffleEndDateInputToIso(rawEndsAt);
+      if (!endsAt || new Date(endsAt).getTime() <= Date.now()) {
         setError("A data de encerramento precisa estar no futuro.");
         actionInFlight.current = false;
         return;
       }
-      payload.append("endsAt", localEndsAt.toISOString());
+      payload.append("endsAt", endsAt);
     } else {
       payload.append("endsAt", "");
     }
@@ -182,5 +183,105 @@ export function AdminPanel({ raffles }: { raffles: RaffleItem[] }) {
         </div>
       </section>
     </div>}
-    <div className="section-heading dashboard-heading"><div><p className="eyebrow">VISÃO GERAL</p><h2>Seus sorteios de jogos</h2></div><span className="admin-count">{raffles.length} no total</span></div><div className="admin-raffle-list">{raffles.map((raffle) => <article className="admin-raffle" key={raffle.id}><div className="admin-raffle-head"><div><span className={`status-pill ${raffle.status === "OPEN" ? "status-live" : "status-paid"}`}>{raffle.status === "OPEN" ? "Em andamento" : raffle.status === "CANCELLED" ? "Cancelado" : "Finalizado"}</span><RafflePlatformBadges platforms={raffle.platforms} platform={raffle.platform} /><h3>{raffle.title}</h3><p>{raffle.prize}</p>{raffle.endsAt && <p>Encerra em {new Date(raffle.endsAt).toLocaleString("pt-BR")}</p>}</div><div className="admin-numbers"><span><strong>{raffle.paidCount}</strong> confirmados</span><span><strong>{raffle.pendingCount}</strong> pendentes</span><span><strong>{raffle.entryLimit}</strong> números</span></div></div><div className="participant-table"><div className="participant-head"><span>NÚMERO</span><span>PARTICIPANTE</span><span>STATUS</span></div>{raffle.entries.length ? raffle.entries.map((entry) => <div className="participant-row" key={entry.number}><span>#{String(entry.number).padStart(2, "0")}</span><span>{entry.user.name}</span><span>{entry.status === "PAID" ? "Confirmado" : "Pendente"}</span></div>) : <p className="subtle-text">Ainda não há participantes.</p>}</div><div className="admin-raffle-actions"><Link href={`/sorteios/${raffle.id}`} className="button button-outline">Ver sorteio</Link>{raffle.status === "OPEN" && <div className="draw-controls"><button className="button button-primary" disabled={busy} onClick={() => draw(raffle.id, "random")}>Sortear um número</button><form onSubmit={(event) => { event.preventDefault(); const value = Number(new FormData(event.currentTarget).get("number")); void draw(raffle.id, "fixed", value); }}><input name="number" type="number" min={1} max={raffle.entryLimit} placeholder="Número definido" required disabled={busy} /><button className="button button-outline" disabled={busy}>Finalizar com número</button></form><button type="button" className="button button-outline button-danger-outline" disabled={busy} onClick={() => setRaffleToCancel(raffle)}>Cancelar sorteio</button></div>}</div>{raffle.status === "DRAWN" && <div className="winner-box compact-winner"><span>NÚMERO SORTEADO</span><strong>#{String(raffle.winnerNumber).padStart(2, "0")}</strong>{raffle.winner ? <div className="raffle-winner-profile"><b>Ganhador: {raffle.winner.name}</b>{raffle.winner.instagramHandle && <span>Instagram: @{raffle.winner.instagramHandle.replace(/^@/, "")}</span>}{raffle.winner.xHandle && <span>X: @{raffle.winner.xHandle.replace(/^@/, "")}</span>}</div> : <p>Nenhum participante confirmado escolheu esse número.</p>}</div>}</article>)}</div>  <section className="create-raffle"><p className="eyebrow">NOVO SORTEIO</p><h2>Criar sorteio de jogo</h2><form className="raffle-form" onSubmit={create}><label>Nome do sorteio<input name="title" required minLength={3} maxLength={100} disabled={busy} /></label><label>Jogo ou edição<input name="prize" required maxLength={160} disabled={busy} /></label><fieldset className="platform-selector" disabled={busy}><legend>Plataformas disponíveis</legend><p>Selecione uma ou mais lojas para esta chave.</p><div className="platform-options">{RAFFLE_PLATFORMS.map((platform) => <label className={`platform-option${selectedPlatforms.includes(platform.value) ? " selected" : ""}`} key={platform.value}><input type="checkbox" checked={selectedPlatforms.includes(platform.value)} onChange={(event) => setSelectedPlatforms((current) => event.target.checked ? [...current, platform.value] : current.filter((value) => value !== platform.value))} /><span>{platform.label}</span></label>)}</div></fieldset><label>Encerramento do sorteio (opcional)<input name="endsAt" type="datetime-local" disabled={busy} /><small>O pagamento vence em até 3 dias, mas nunca depois deste horário.</small></label><label>Descrição<textarea name="description" rows={4} required minLength={10} maxLength={3000} placeholder="Inclua detalhes sobre a chave e a plataforma." disabled={busy} /></label><label>Foto do jogo<input name="image" type="file" accept="image/png,image/jpeg,image/webp" onChange={selectImage} disabled={busy} /><small>PNG, JPG ou WebP, até 5 MB. Recomendado: 2000 × 900 px (proporção 20:9); mantenha o assunto centralizado.</small></label>{imagePreview && <Image src={imagePreview} alt="Prévia da foto do jogo" width={560} height={252} unoptimized className="raffle-upload-preview" />}<div className="form-row"><label>Preço por número (R$)<input name="price" type="number" min="0" max="1000000" step="0.01" defaultValue="0" required disabled={busy} /></label><label>Quantidade de números<input name="entryLimit" type="number" min="2" max="500" required defaultValue="100" disabled={busy} /></label></div>{error && <p className="form-error" role="alert">{error}</p>}<button type="submit" className="button button-primary" disabled={busy}>{busy ? "Criando..." : "Criar sorteio"}</button></form></section></>;
+    <div className="section-heading dashboard-heading">
+      <div>
+        <p className="eyebrow">VISÃO GERAL</p>
+        <h2>Seus sorteios de jogos</h2>
+      </div>
+      <span className="admin-count">{raffles.length} no total</span>
+    </div>
+    <div className="admin-raffle-list">
+      {raffles.map((raffle) => (
+        <article className="admin-raffle" key={raffle.id}>
+          <div className="admin-raffle-head">
+            <div>
+              <span className={`status-pill ${raffle.status === "OPEN" ? "status-live" : "status-paid"}`}>
+                {raffle.status === "OPEN" ? "Em andamento" : raffle.status === "CANCELLED" ? "Cancelado" : "Finalizado"}
+              </span>
+              <RafflePlatformBadges platforms={raffle.platforms} platform={raffle.platform} />
+              <h3>{raffle.title}</h3>
+              <p>{raffle.prize}</p>
+              {raffle.endsAt && <p>Encerra em {new Date(raffle.endsAt).toLocaleString("pt-BR")}</p>}
+            </div>
+            <div className="admin-numbers">
+              <span><strong>{raffle.paidCount}</strong> confirmados</span>
+              <span><strong>{raffle.pendingCount}</strong> pendentes</span>
+              <span><strong>{raffle.entryLimit}</strong> números</span>
+            </div>
+          </div>
+          <div className="participant-table">
+            <div className="participant-head"><span>NÚMERO</span><span>PARTICIPANTE</span><span>STATUS</span></div>
+            {raffle.entries.length ? raffle.entries.map((entry) => (
+              <div className="participant-row" key={entry.number}>
+                <span>#{String(entry.number).padStart(2, "0")}</span>
+                <span>{entry.user.name}</span>
+                <span>{entry.status === "PAID" ? "Confirmado" : "Pendente"}</span>
+              </div>
+            )) : <p className="subtle-text">Ainda não há participantes.</p>}
+          </div>
+          <div className="admin-raffle-actions">
+            <Link href={`/sorteios/${raffle.id}`} className="button button-outline">Ver sorteio</Link>
+            {raffle.status === "OPEN" && (
+              <div className="draw-controls">
+                <button className="button button-primary" disabled={busy} onClick={() => draw(raffle.id, "random")}>Sortear um número</button>
+                <form onSubmit={(event) => { event.preventDefault(); const value = Number(new FormData(event.currentTarget).get("number")); void draw(raffle.id, "fixed", value); }}>
+                  <input name="number" type="number" min={1} max={raffle.entryLimit} placeholder="Número definido" required disabled={busy} />
+                  <button className="button button-outline" disabled={busy}>Finalizar com número</button>
+                </form>
+                <button type="button" className="button button-outline button-danger-outline" disabled={busy} onClick={() => setRaffleToCancel(raffle)}>Cancelar sorteio</button>
+              </div>
+            )}
+          </div>
+          {raffle.status === "DRAWN" && (
+            <div className="winner-box compact-winner">
+              <span>NÚMERO SORTEADO</span>
+              <strong>#{String(raffle.winnerNumber).padStart(2, "0")}</strong>
+              {raffle.winner ? (
+                <div className="raffle-winner-profile">
+                  <b>Ganhador: {raffle.winner.name}</b>
+                  {raffle.winner.instagramHandle && <span>Instagram: @{raffle.winner.instagramHandle.replace(/^@/, "")}</span>}
+                  {raffle.winner.xHandle && <span>X: @{raffle.winner.xHandle.replace(/^@/, "")}</span>}
+                </div>
+              ) : <p>Nenhum participante confirmado escolheu esse número.</p>}
+            </div>
+          )}
+        </article>
+      ))}
+    </div>
+    <section className="create-raffle">
+      <p className="eyebrow">NOVO SORTEIO</p>
+      <h2>Criar sorteio de jogo</h2>
+      <form className="raffle-form" onSubmit={create}>
+        <label>Nome do sorteio<input name="title" required minLength={3} maxLength={100} disabled={busy} /></label>
+        <label>Jogo ou edição<input name="prize" required maxLength={160} disabled={busy} /></label>
+        <fieldset className="platform-selector" disabled={busy}>
+          <legend>Plataformas disponíveis</legend>
+          <p>Selecione uma ou mais lojas para esta chave.</p>
+          <div className="platform-options">
+            {RAFFLE_PLATFORMS.map((platform) => (
+              <label className={`platform-option${selectedPlatforms.includes(platform.value) ? " selected" : ""}`} key={platform.value}>
+                <input type="checkbox" checked={selectedPlatforms.includes(platform.value)} onChange={(event) => setSelectedPlatforms((current) => event.target.checked ? [...current, platform.value] : current.filter((value) => value !== platform.value))} />
+                <span>{platform.label}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <label>Encerramento do sorteio (opcional)
+          <input name="endsAt" type="date" disabled={busy} />
+          <small>O sorteio encerra à meia-noite de Brasília na data escolhida. O pagamento vence nesse corte diário, em até 24 horas.</small>
+        </label>
+        <label>Descrição<textarea name="description" rows={4} required minLength={10} maxLength={3000} placeholder="Inclua detalhes sobre a chave e a plataforma." disabled={busy} /></label>
+        <label>Foto do jogo
+          <input name="image" type="file" accept="image/png,image/jpeg,image/webp" onChange={selectImage} disabled={busy} />
+          <small>PNG, JPG ou WebP, até 5 MB. Recomendado: 2000 × 900 px (proporção 20:9); mantenha o assunto centralizado.</small>
+        </label>
+        {imagePreview && <Image src={imagePreview} alt="Prévia da foto do jogo" width={560} height={252} unoptimized className="raffle-upload-preview" />}
+        <div className="form-row">
+          <label>Preço por número (R$)<input name="price" type="number" min="0" max="1000000" step="0.01" defaultValue="0" required disabled={busy} /></label>
+          <label>Quantidade de números<input name="entryLimit" type="number" min="2" max="500" required defaultValue="100" disabled={busy} /></label>
+        </div>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <button type="submit" className="button button-primary" disabled={busy}>{busy ? "Criando..." : "Criar sorteio"}</button>
+      </form>
+    </section></>;
 }
