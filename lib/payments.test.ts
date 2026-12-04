@@ -121,6 +121,7 @@ describe("Stripe payment service", () => {
       currency: "brl",
       status: "succeeded" as const,
       clientSecret: null,
+      paymentMethodTypes: ["card", "pix"],
       paymentId: "local-1",
       userId: "user-1",
       succeededAt: null,

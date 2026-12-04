@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 import { SiteHeader } from "@/components/site-header";
 import { PageTransition } from "@/components/page-transition";
+import { DevelopmentNotice } from "@/components/development-notice";
 import { getCurrentUser } from "@/lib/auth";
 
 export const metadata: Metadata = {
@@ -18,7 +19,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   const user = await getCurrentUser();
   return (
     <html lang="pt-BR" suppressHydrationWarning>
-      <body><SiteHeader user={user} /><PageTransition>{children}</PageTransition></body>
+      <body><SiteHeader user={user} /><DevelopmentNotice /><PageTransition>{children}</PageTransition></body>
     </html>
   );
 }

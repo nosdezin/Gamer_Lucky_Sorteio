@@ -44,6 +44,10 @@ button, input, textarea { font: inherit; }
 button { cursor: pointer; }
 .wrap { width: min(1120px, calc(100% - 48px)); margin-inline: auto; }
 .site-header { height: 78px; padding: 0 max(24px, calc((100vw - 1120px) / 2)); display: flex; align-items: center; justify-content: space-between; gap: 30px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.development-notice { position: relative; z-index: 20; min-height: 48px; padding: 10px max(56px, calc((100vw - 1120px) / 2)); display: flex; align-items: center; justify-content: center; gap: 16px; border-bottom: 1px solid color-mix(in srgb, var(--purple) 25%, var(--line)); color: var(--text); background: var(--lavender); text-align: center; }
+.development-notice p { margin: 0; font-size: 13px; font-weight: 700; }
+.development-notice button { position: absolute; top: 50%; right: max(16px, calc((100vw - 1120px) / 2)); width: 32px; height: 32px; padding: 0; transform: translateY(-50%); border: 1px solid var(--line); border-radius: 50%; color: var(--text); background: var(--surface); font-size: 21px; line-height: 1; }
+.development-notice button:focus-visible { outline: 3px solid color-mix(in srgb, var(--purple) 35%, transparent); outline-offset: 2px; }
 .brand { display: inline-flex; align-items: center; font-family: Manrope, sans-serif; }
 .brand-lockup { display: inline-flex; align-items: center; gap: 10px; }
 .brand-mark { width: 43px; height: 43px; padding: 2px; display: inline-block; color: var(--purple); border-radius: 14px; background: linear-gradient(145deg, #302448, #1a1725); box-shadow: 0 5px 15px rgba(104, 65, 198, .22); }
@@ -389,6 +393,9 @@ h1, h2, h3, p { margin-top: 0; }
 @media (max-width: 620px) {
   .wrap { width: min(100% - 32px, 440px); }
   .site-header { height: 66px; padding-inline: 16px; gap: 10px; }
+  .development-notice { min-height: 46px; padding: 9px 48px; }
+  .development-notice p { font-size: 11px; }
+  .development-notice button { right: 10px; }
   .site-header nav { display: none; }
   .brand-wordmark { font-size: 17px; }
   .brand-mark { width: 37px; height: 37px; }

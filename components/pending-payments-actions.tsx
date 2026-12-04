@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { LoadingOverlay } from "@/components/loading-overlay";
 import { formatBrasiliaDateTime } from "@/lib/reservation-schedule";
@@ -21,8 +21,44 @@ export function PendingPaymentsActions({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [confirming, setConfirming] = useState(false);
+  const dialogRef = useRef<HTMLElement>(null);
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement>(null);
   const router = useRouter();
   const total = (totalCents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+
+  useEffect(() => {
+    if (!confirming) {
+      restoreFocusRef.current?.focus();
+      restoreFocusRef.current = null;
+      return;
+    }
+    const dialog = dialogRef.current;
+    const focusable = () => [...(dialog?.querySelectorAll<HTMLElement>("button:not(:disabled)") ?? [])];
+    focusable()[0]?.focus();
+    function trapFocus(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (!busy) setConfirming(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const items = focusable();
+      if (!items.length) {
+        event.preventDefault();
+        dialog?.focus();
+      } else if (event.shiftKey && document.activeElement === items[0]) {
+        event.preventDefault();
+        items.at(-1)?.focus();
+      } else if (!event.shiftKey && document.activeElement === items.at(-1)) {
+        event.preventDefault();
+        items[0].focus();
+      }
+    }
+    document.addEventListener("keydown", trapFocus);
+    return () => document.removeEventListener("keydown", trapFocus);
+  }, [busy, confirming]);
 
   async function payAll() {
     if (busy) return;
@@ -46,7 +82,7 @@ export function PendingPaymentsActions({
   }
 
   async function cancelAll() {
-    if (busy || !window.confirm(`Cancelar as solicitações de pagamento de ${entryCount} números? Cobranças Stripe serão canceladas antes de liberar os números; cobranças de integrações antigas não serão alteradas.`)) return;
+    if (busy) return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -89,11 +125,47 @@ export function PendingPaymentsActions({
       <button className="button button-primary" disabled={busy || totalCents < 100} onClick={payAll}>
         {busy ? "Processando..." : "Pagar tudo pendente"}
       </button>
-      {canCancel && <button className="button button-outline" disabled={busy} onClick={cancelAll}>Cancelar reservas sem checkout</button>}
+      {canCancel && <button
+        ref={cancelButtonRef}
+        className="button button-outline"
+        disabled={busy}
+        onClick={() => {
+          if (document.activeElement instanceof HTMLElement) restoreFocusRef.current = document.activeElement;
+          setConfirming(true);
+        }}
+      >Cancelar reservas</button>}
     </div>
     {!canCancel && <p className="auth-muted">Há uma cobrança ativa ou em reconciliação. Cancele a cobrança Stripe antes de liberar os números; cobranças de integrações antigas exigem revisão manual.</p>}
     {totalCents < 100 && <p className="form-error">O total precisa ser de pelo menos R$ 1,00 para abrir o checkout.</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
     {notice && <p className="success-message" role="status">{notice}</p>}
+    {confirming && <div className="confirm-dialog-backdrop" onMouseDown={(event) => {
+      if (event.target === event.currentTarget && !busy) setConfirming(false);
+    }}>
+      <section
+        ref={dialogRef}
+        className="confirm-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby={`cancel-pending-${raffleId}-title`}
+        aria-describedby={`cancel-pending-${raffleId}-description`}
+        tabIndex={-1}
+      >
+        <span className="confirm-dialog-icon" aria-hidden="true">!</span>
+        <p className="eyebrow">CANCELAR RESERVAS</p>
+        <h2 id={`cancel-pending-${raffleId}-title`}>Liberar estes números?</h2>
+        <p id={`cancel-pending-${raffleId}-description`}>
+          Serão canceladas as solicitações de pagamento de {entryCount} {entryCount === 1 ? "número" : "números"}. Cobranças Stripe são verificadas antes de liberar as reservas; cobranças antigas não serão alteradas.
+        </p>
+        <div className="confirm-dialog-actions">
+          <button type="button" className="button button-outline" disabled={busy} onClick={() => setConfirming(false)}>Não, manter</button>
+          <button type="button" className="button button-danger" disabled={busy} onClick={() => {
+            setConfirming(false);
+            void cancelAll();
+          }}>{busy ? "Cancelando..." : "Sim, cancelar"}</button>
+        </div>
+      </section>
+    </div>}
   </section>;
 }
+

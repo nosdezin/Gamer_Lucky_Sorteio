@@ -9,7 +9,7 @@ import { LoadingOverlay } from "@/components/loading-overlay";
 const publishableKey = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;
 const stripePromise = publishableKey ? loadStripe(publishableKey) : null;
 
-function PaymentForm({ paymentId }: { paymentId: string }) {
+function PaymentForm({ paymentId, pixAvailable }: { paymentId: string; pixAvailable: boolean | null }) {
   const stripe = useStripe();
   const elements = useElements();
   const router = useRouter();
@@ -46,9 +46,16 @@ function PaymentForm({ paymentId }: { paymentId: string }) {
         <p>Cartão ou Pix, conforme disponibilidade da sua conta Stripe.</p>
       </div>
       <div className={elementsReady ? "" : "payment-elements-hidden"}>
-        <PaymentElement onReady={() => setElementsReady(true)} />
+        <PaymentElement
+          options={{ layout: "tabs", paymentMethodOrder: ["pix", "card"] }}
+          onReady={() => setElementsReady(true)}
+        />
       </div>
     </section>
+    {pixAvailable === false && <div className="notice-box" role="status">
+      <strong>Pix não disponível nesta cobrança</strong>
+      <p>A Stripe não incluiu Pix como opção elegível. Confira a ativação do Pix no Dashboard, a elegibilidade da conta e gere uma nova cobrança após a ativação. Cartão continua disponível.</p>
+    </div>}
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="payment-submit-panel">
       <button className="button button-primary button-wide" type="submit" disabled={!stripe || busy || !elementsReady}>
@@ -61,6 +68,7 @@ function PaymentForm({ paymentId }: { paymentId: string }) {
 
 export function StripePaymentForm({ paymentId }: { paymentId: string }) {
   const [clientSecret, setClientSecret] = useState("");
+  const [pixAvailable, setPixAvailable] = useState<boolean | null>(null);
   const [error, setError] = useState("");
   const [awaitingWebhook, setAwaitingWebhook] = useState(false);
 
@@ -71,7 +79,12 @@ export function StripePaymentForm({ paymentId }: { paymentId: string }) {
         const result = await response.json();
         if (!response.ok) throw new Error(result.error ?? "Não foi possível carregar o formulário de pagamento.");
         if (result.status === "PENDING" && typeof result.clientSecret === "string") {
-          if (active) setClientSecret(result.clientSecret);
+          if (active) {
+            setClientSecret(result.clientSecret);
+            if (Array.isArray(result.paymentMethodTypes)) {
+              setPixAvailable(result.paymentMethodTypes.includes("pix"));
+            }
+          }
         } else if (active) {
           setAwaitingWebhook(true);
         }
@@ -95,6 +108,6 @@ export function StripePaymentForm({ paymentId }: { paymentId: string }) {
   if (!clientSecret) return <LoadingOverlay label="Carregando opções de pagamento seguras..." />;
 
   return <Elements stripe={stripePromise} options={{ clientSecret }}>
-    <PaymentForm paymentId={paymentId} />
+    <PaymentForm paymentId={paymentId} pixAvailable={pixAvailable} />
   </Elements>;
 }

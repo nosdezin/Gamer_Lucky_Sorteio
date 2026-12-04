@@ -68,6 +68,7 @@ describe("GET /api/payments/[id]/status", () => {
       currency: "brl",
       status: "succeeded",
       clientSecret: "pi_123_secret_client",
+      paymentMethodTypes: ["card", "pix"],
       paymentId: "payment-1",
       userId: "player-1",
       succeededAt: new Date(),
@@ -80,5 +81,41 @@ describe("GET /api/payments/[id]/status", () => {
     );
     await expect(response.json()).resolves.toEqual({ status: "PENDING" });
     expect(paymentModel.findUnique).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports methods eligible on Stripe's intent so the checkout can explain missing Pix", async () => {
+    paymentModel.findUnique.mockResolvedValue({
+      id: "payment-1",
+      userId: "player-1",
+      amountCents: 500,
+      status: "PENDING",
+      provider: "STRIPE",
+      providerId: "pi_123",
+      entries: [{ id: "entry-1", userId: "player-1" }],
+      entry: null,
+    });
+    jest.mocked(getStripePaymentIntent).mockResolvedValue({
+      id: "pi_123",
+      amount: 500,
+      amountReceived: 0,
+      currency: "brl",
+      status: "requires_payment_method",
+      clientSecret: "pi_123_secret_client",
+      paymentMethodTypes: ["card"],
+      paymentId: "payment-1",
+      userId: "player-1",
+      succeededAt: null,
+    });
+    jest.mocked(stripePaymentMatches).mockReturnValue(true);
+
+    const response = await GET(
+      new NextRequest("https://example.test/api/payments/payment-1/status"),
+      { params: Promise.resolve({ id: "payment-1" }) },
+    );
+    await expect(response.json()).resolves.toEqual({
+      status: "PENDING",
+      paymentMethodTypes: ["card"],
+      clientSecret: "pi_123_secret_client",
+    });
   });
 });

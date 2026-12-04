@@ -84,6 +84,7 @@ export type StripePaymentIntent = {
   currency: string;
   status: Stripe.PaymentIntent.Status;
   clientSecret: string | null;
+  paymentMethodTypes: string[];
   paymentId: string | null;
   userId: string | null;
   succeededAt: Date | null;
@@ -97,6 +98,7 @@ function mapPaymentIntent(intent: Stripe.PaymentIntent): StripePaymentIntent {
     currency: intent.currency,
     status: intent.status,
     clientSecret: intent.client_secret,
+    paymentMethodTypes: intent.payment_method_types,
     paymentId: intent.metadata.paymentId || null,
     userId: intent.metadata.userId || null,
     succeededAt: typeof intent.latest_charge === "object" && intent.latest_charge

@@ -37,7 +37,10 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       status: payment.status,
       ...(payment.status === "PENDING" && intent.clientSecret &&
         intent.status !== "succeeded" && intent.status !== "canceled"
-        ? { clientSecret: intent.clientSecret }
+        ? {
+          clientSecret: intent.clientSecret,
+          paymentMethodTypes: intent.paymentMethodTypes,
+        }
         : {}),
     });
   } catch (error) {
