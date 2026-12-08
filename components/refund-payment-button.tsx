@@ -69,8 +69,8 @@ export function RefundPaymentButton({
       if (!response.ok && response.status !== 202) throw new Error(result.error ?? "Não foi possível solicitar o reembolso.");
       setConfirming(false);
       setMessage(result.status === "REFUNDED"
-        ? "Reembolso confirmado pela Stripe. Seus números foram liberados."
-        : "A Stripe está processando o reembolso. Seus números continuam protegidos até a confirmação.");
+        ? "Reembolso confirmado pela SyncPay. Seus números foram liberados."
+        : "Solicitação enviada à SyncPay. O reembolso depende de aprovação; seus números permanecem protegidos até a confirmação.");
       router.refresh();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Não foi possível solicitar o reembolso.");
@@ -90,7 +90,7 @@ export function RefundPaymentButton({
         <span className="confirm-dialog-icon" aria-hidden="true">↩</span>
         <p className="eyebrow">REEMBOLSO DO LOTE</p>
         <h2 id={`refund-${paymentId}-title`}>Reembolsar todos os números?</h2>
-        <p id={`refund-${paymentId}-description`}>A solicitação reembolsa a cobrança Stripe inteira ({entryCount} {entryCount === 1 ? "número" : "números"}). Depois da confirmação da Stripe, todos serão liberados. Esta opção só existe enquanto o sorteio estiver em andamento.</p>
+        <p id={`refund-${paymentId}-description`}>A solicitação reembolsa a cobrança Pix inteira ({entryCount} {entryCount === 1 ? "número" : "números"}) e depende da aprovação da SyncPay. Uma taxa de R$ 1,00 será retida do saldo da plataforma. Seus números só serão liberados após a confirmação do reembolso.</p>
         <div className="confirm-dialog-actions">
           <button type="button" className="button button-outline" disabled={busy} onClick={() => setConfirming(false)}>Manter números</button>
           <button type="button" className="button button-danger" disabled={busy} onClick={() => void refund()}>{busy ? "Solicitando..." : "Confirmar reembolso"}</button>

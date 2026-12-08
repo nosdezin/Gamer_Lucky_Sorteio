@@ -36,5 +36,5 @@ export function PaymentStatusWatcher({ paymentId }: { paymentId: string }) {
     };
   }, [paymentId, router]);
 
-  return <p className="subtle-text" role="status">Aguardando confirmação segura da Stripe. O painel será atualizado após a validação do webhook.</p>;
+  return <p className="subtle-text" role="status">Aguardando confirmação segura da SyncPay. O painel será atualizado após a validação do webhook.</p>;
 }

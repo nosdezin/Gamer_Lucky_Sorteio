@@ -84,11 +84,13 @@ h1, h2, h3, p { margin-top: 0; }
 .hero-art { position: relative; height: 370px; display: grid; place-items: center; overflow: hidden; }
 .hero-orbit { position: absolute; width: 340px; height: 340px; border: 1px solid #e8defa; border-radius: 50%; transform: rotate(-24deg) scaleY(.72); }
 .orbit-two { width: 410px; height: 410px; border-style: dashed; opacity: .7; transform: rotate(30deg) scaleY(.72); }
-.hero-prize { position: relative; z-index: 1; width: 250px; height: 285px; padding: 20px; display: flex; flex-direction: column; align-items: center; justify-content: center; border: 1px solid rgba(255,255,255,.16); border-radius: 28px; color: white; background: radial-gradient(circle at 75% 15%, #644c99, transparent 38%), linear-gradient(145deg, #29223d, #17151f 72%); box-shadow: 0 25px 65px rgba(45, 28, 83, .4); transform: rotate(-6deg); }
-.prize-glow { position: absolute; top: 17px; right: 20px; font-size: 22px; color: #e8d8ff; }
+.hero-prize { position: relative; z-index: 1; width: 250px; height: 285px; padding: 20px; display: flex; flex-direction: column; align-items: center; justify-content: center; border: 1px solid rgba(255,255,255,.16); border-radius: 28px; color: white; background: radial-gradient(circle at 75% 15%, #644c99, transparent 38%), linear-gradient(145deg, #29223d, #17151f 72%); box-shadow: 0 25px 65px rgba(45, 28, 83, .4); transform: rotate(-6deg); animation: prize-float 5s ease-in-out infinite; }
+.prize-glow { position: absolute; top: 17px; right: 20px; font-size: 22px; color: #e8d8ff; animation: prize-twinkle 2.4s ease-in-out infinite; }
 .prize-tag { font-size: 9px; letter-spacing: 1.6px; opacity: .8; }
 .hero-prize strong { color: var(--accent); font-family: Manrope, sans-serif; font-size: 82px; line-height: 1.2; letter-spacing: -7px; text-shadow: 0 5px 25px rgba(199, 255, 75, .24); }
 .hero-prize > span:last-child { font-size: 12px; opacity: .85; }
+@keyframes prize-float { 0%, 100% { transform: rotate(-6deg) translateY(0); } 50% { transform: rotate(-4deg) translateY(-8px); } }
+@keyframes prize-twinkle { 0%, 100% { opacity: .65; transform: scale(.9); } 50% { opacity: 1; transform: scale(1.12); } }
 .floating-ticket { position: absolute; z-index: 2; padding: 11px 15px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); box-shadow: var(--shadow); color: var(--purple); font-size: 11px; font-weight: 800; letter-spacing: .8px; transform: rotate(7deg); }
 .floating-ticket span { color: var(--text); }
 .ticket-a { top: 62px; left: 7%; }
@@ -155,7 +157,7 @@ h1, h2, h3, p { margin-top: 0; }
 
 .page-transition { animation: page-enter .2s ease-out both; }
 @keyframes page-enter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
-@media (prefers-reduced-motion: reduce) { .page-transition { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .page-transition, .hero-prize, .prize-glow { animation: none; } }
 @media (prefers-reduced-motion: reduce) { .loading-spinner { animation-duration: 1.8s; } }
 
 .auth-page { min-height: calc(100vh - 78px); padding-block: 45px; display: grid; grid-template-columns: 1fr .8fr; align-items: center; gap: 90px; max-width: 970px; }
@@ -289,7 +291,14 @@ h1, h2, h3, p { margin-top: 0; }
 .payment-card h1 { margin-bottom: 5px; font-family: Manrope, sans-serif; font-size: 25px; letter-spacing: -.8px; }
 .payment-items { max-height: 180px; overflow-y: auto; margin: 8px 0; }
 .payment-items p { margin: 4px 0; }
-.stripe-payment-form { display: grid; gap: 14px; text-align: left; }
+.syncpay-pix { display: grid; gap: 12px; text-align: left; }
+.syncpay-pix > .auth-muted { margin-bottom: 0; text-align: center; }
+.syncpay-pix-qr, .syncpay-pix-qr-placeholder { width: 240px; height: 240px; max-width: 100%; margin-inline: auto; }
+.syncpay-pix-qr { padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: white; }
+.syncpay-pix-qr-placeholder { display: grid; place-items: center; border: 1px solid var(--line); border-radius: 12px; color: var(--muted); background: var(--surface-alt); font-size: 11px; }
+.syncpay-pix .pix-copy { margin-bottom: 0; }
+.syncpay-pix .pix-copy textarea { height: 96px; resize: vertical; overflow-wrap: anywhere; }
+.syncpay-pix .success-message, .syncpay-pix .form-error { margin: 0; text-align: center; }
 .payment-methods-panel { min-height: 150px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-alt); }
 .payment-methods-heading { margin-bottom: 10px; }
 .payment-methods-heading p { margin: 4px 0 0; color: var(--muted); font-size: 11px; text-align: left; }

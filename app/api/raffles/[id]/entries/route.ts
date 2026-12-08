@@ -4,11 +4,11 @@ import { requireUser } from "@/lib/auth";
 import { errorResponse } from "@/lib/http";
 import { db } from "@/lib/db";
 import {
-  createStripePaymentIntent,
-  getStripeReadiness,
-  isStripeConfigured,
-  STRIPE_PAYMENT_CREATING,
-  StripePaymentError,
+  createSyncPayPixCharge,
+  getSyncPayReadiness,
+  isSyncPayConfigured,
+  SYNCPAY_PAYMENT_CREATING,
+  SyncPayError,
 } from "@/lib/payments";
 import { entrySchema } from "@/lib/validation";
 import { expirePendingReservations } from "@/lib/reservations";
@@ -35,14 +35,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (raffle.priceCents > 0 && requestedAmountCents < 100) {
       return NextResponse.json({ error: "O valor total precisa ser de pelo menos R$ 1,00 para abrir o checkout." }, { status: 400 });
     }
-    if (raffle.priceCents > 0 && !isStripeConfigured()) {
-      const readiness = getStripeReadiness();
-      console.error("Stripe is not ready for new payments.", {
+    if (raffle.priceCents > 0 && !isSyncPayConfigured()) {
+      const readiness = getSyncPayReadiness();
+      console.error("SyncPay is not ready for new payments.", {
         missingEnvironmentVariables: readiness.missingEnvironmentVariables,
       });
       return NextResponse.json({
         error: `Pagamento indisponível: configure ${readiness.missingEnvironmentVariables.join(" e ")} nas variáveis de ambiente da Vercel e faça um novo deploy. Nenhum número foi reservado.`,
-        code: "STRIPE_NOT_CONFIGURED",
+        code: "SYNCPAY_NOT_CONFIGURED",
         missingEnvironmentVariables: readiness.missingEnvironmentVariables,
       }, { status: 503 });
     }
@@ -67,8 +67,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
             amountCents: currentTotal,
             userId: user.id,
             raffleId,
-            provider: "STRIPE",
-            providerId: STRIPE_PAYMENT_CREATING,
+            provider: "SYNCPAY",
+            providerId: SYNCPAY_PAYMENT_CREATING,
           },
         })
         : null;
@@ -88,36 +88,37 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const paymentId = reservation.paymentId;
     if (!paymentId) return NextResponse.json({ numbers }, { status: 201 });
     try {
-      const charge = await createStripePaymentIntent({
-        paymentId,
-        userId: user.id,
+      const charge = await createSyncPayPixCharge({
         amountCents: reservation.amountCents,
+        description: `Gamer Lucky - pagamento ${paymentId}`,
+        customerName: user.name,
+        customerEmail: user.email,
       });
       const saved = await db.payment.updateMany({
-        where: { id: paymentId, status: "PENDING", provider: "STRIPE", providerId: STRIPE_PAYMENT_CREATING },
-        data: { providerId: charge.providerId },
+        where: { id: paymentId, status: "PENDING", provider: "SYNCPAY", providerId: SYNCPAY_PAYMENT_CREATING },
+        data: { providerId: charge.providerId, pixCode: charge.pixCode },
       });
       if (!saved.count) {
-        console.error("Stripe PaymentIntent was created but could not be attached to its local reservation.", {
+        console.error("SyncPay Pix charge was created but could not be attached to its local reservation.", {
           operation: "persist_created_payment",
         });
         return NextResponse.json({ error: "A cobrança foi criada, mas não foi possível confirmar a reserva. Atualize o checkout antes de tentar novamente." }, { status: 409 });
       }
     } catch (error) {
-      if (error instanceof StripePaymentError && error.statusCode !== null &&
+      if (error instanceof SyncPayError && error.statusCode !== null &&
           error.statusCode >= 400 && error.statusCode < 500) {
         await db.payment.updateMany({
-          where: { id: paymentId, status: "PENDING", provider: "STRIPE", providerId: STRIPE_PAYMENT_CREATING },
+          where: { id: paymentId, status: "PENDING", provider: "SYNCPAY", providerId: SYNCPAY_PAYMENT_CREATING },
           data: { providerId: null },
         });
-        return NextResponse.json({ error: "O Stripe recusou a solicitação. Confira se a conta está habilitada para cartão e Pix e tente novamente.", paymentId }, { status: 502 });
+        return NextResponse.json({ error: "A SyncPay recusou a criação da cobrança Pix. Confira as credenciais e a aprovação da conta e tente novamente.", paymentId }, { status: 502 });
       }
-      console.error("Stripe PaymentIntent creation could not be confirmed.", {
+      console.error("SyncPay Pix creation could not be confirmed.", {
         operation: "create_payment",
         ambiguousProviderResult: true,
       });
       return NextResponse.json({
-        error: "Não foi possível confirmar se o Stripe recebeu a solicitação. Seus números continuam reservados; tente abrir novamente o mesmo checkout antes de fazer outra solicitação.",
+        error: "Não foi possível confirmar se a SyncPay recebeu a solicitação. Seus números continuam reservados; não tente gerar outra cobrança e contate o suporte para reconciliar este Pix.",
         paymentId,
       }, { status: 502 });
     }

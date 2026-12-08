@@ -62,13 +62,12 @@ export default async function DashboardPage({ searchParams }: { searchParams?: P
         .sort((a, b) => a.getTime() - b.getTime())[0]?.toISOString() ?? null;
       const canCancelPendingEntries = pendingForRaffle.every((entry) => {
         const payment = entry.paymentBatch ?? entry.payment;
-        return !payment?.providerId ||
-          (payment.provider === "STRIPE" && payment.providerId !== "stripe:creating");
+        return !payment?.providerId;
       });
       const paidBatches = new Map<string, number>();
       for (const entry of group.entries) {
         const payment = entry.paymentBatch ?? entry.payment;
-        if (entry.status !== "PAID" || payment?.status !== "PAID" || payment.provider !== "STRIPE" || !payment.providerId) continue;
+        if (entry.status !== "PAID" || payment?.status !== "PAID" || payment.provider !== "SYNCPAY" || !payment.providerId) continue;
         const paymentId = payment.id;
         const linkedEntries = entries.filter((candidate) =>
           candidate.paymentId === payment.id || candidate.paymentBatch?.id === payment.id ||
@@ -84,7 +83,17 @@ export default async function DashboardPage({ searchParams }: { searchParams?: P
           <div className="entry-history-status"><span className={`status-pill ${raffle.status === "DRAWN" ? "status-closed" : "status-live"}`}>{raffle.status === "DRAWN" ? "Finalizado" : "Em andamento"}</span>{won && <span className="status-pill winner-status">Você venceu!</span>}</div>
         </Link>
         <EntryHistoryNumbers numbers={group.entries.map((entry) => ({
-          label: `#${String(entry.number).padStart(2, "0")} · ${entry.status === "PAID" ? "Pago" : (entry.paymentBatch?.status ?? entry.payment?.status) === "FAILED" ? "Não pago" : "Pendente"}`,
+          label: `#${String(entry.number).padStart(2, "0")} · ${
+            (entry.paymentBatch?.status ?? entry.payment?.status) === "DISPUTED"
+              ? "Em contestação"
+              : (entry.paymentBatch?.status ?? entry.payment?.status) === "REFUND_PENDING"
+                ? "Reembolso em análise"
+                : entry.status === "PAID"
+                  ? "Pago"
+                  : (entry.paymentBatch?.status ?? entry.payment?.status) === "FAILED"
+                    ? "Não pago"
+                    : "Pendente"
+          }`,
           paid: entry.status === "PAID",
         }))} />
         {raffle.status === "OPEN" && [...paidBatches].map(([paymentId, count]) => (

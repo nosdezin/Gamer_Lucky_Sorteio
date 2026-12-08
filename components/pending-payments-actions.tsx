@@ -117,7 +117,7 @@ export function PendingPaymentsActions({
     <div>
       <p className="eyebrow">PAGAMENTO PENDENTE</p>
       <h2>{entryCount} {entryCount === 1 ? "número aguardando" : "números aguardando"}</h2>
-      <p>Você pode pagar todos os números em um único checkout Stripe{canCancel ? " ou cancelar as reservas ainda não enviadas." : "."}</p>
+      <p>Você pode pagar todos os números em um único Pix SyncPay{canCancel ? " ou cancelar as reservas ainda não enviadas." : "."}</p>
       {paymentDeadline && <p className="reservation-deadline">Pague até <strong>{formatBrasiliaDateTime(new Date(paymentDeadline))} (horário de Brasília)</strong> para manter esses números reservados.</p>}
     </div>
     <div className="pending-payments-total"><span>Total a pagar</span><strong>{total}</strong></div>
@@ -135,7 +135,7 @@ export function PendingPaymentsActions({
         }}
       >Cancelar reservas</button>}
     </div>
-    {!canCancel && <p className="auth-muted">Há uma cobrança ativa ou em reconciliação. Cancele a cobrança Stripe antes de liberar os números; cobranças de integrações antigas exigem revisão manual.</p>}
+    {!canCancel && <p className="auth-muted">Há um Pix ativo ou em reconciliação. A SyncPay não permite cancelar uma cobrança Pix pelo site; os números ficam reservados até a confirmação do pagamento ou da falha.</p>}
     {totalCents < 100 && <p className="form-error">O total precisa ser de pelo menos R$ 1,00 para abrir o checkout.</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
     {notice && <p className="success-message" role="status">{notice}</p>}
@@ -155,7 +155,7 @@ export function PendingPaymentsActions({
         <p className="eyebrow">CANCELAR RESERVAS</p>
         <h2 id={`cancel-pending-${raffleId}-title`}>Liberar estes números?</h2>
         <p id={`cancel-pending-${raffleId}-description`}>
-          Serão canceladas as solicitações de pagamento de {entryCount} {entryCount === 1 ? "número" : "números"}. Cobranças Stripe são verificadas antes de liberar as reservas; cobranças antigas não serão alteradas.
+          Serão canceladas as solicitações de pagamento de {entryCount} {entryCount === 1 ? "número" : "números"}. Um Pix ativo não pode ser cancelado pelo site e manterá os números reservados até a confirmação do status.
         </p>
         <div className="confirm-dialog-actions">
           <button type="button" className="button button-outline" disabled={busy} onClick={() => setConfirming(false)}>Não, manter</button>

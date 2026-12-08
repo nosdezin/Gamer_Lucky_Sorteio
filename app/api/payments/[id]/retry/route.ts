@@ -3,12 +3,12 @@ import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { errorResponse } from "@/lib/http";
 import {
-  createStripePaymentIntent,
-  getStripeReadiness,
-  isStripeConfigured,
-  isStripeCreationRetryExpired,
-  STRIPE_PAYMENT_CREATING,
-  StripePaymentError,
+  createSyncPayPixCharge,
+  getSyncPayReadiness,
+  isSyncPayConfigured,
+  isSyncPayCreationPending,
+  SYNCPAY_PAYMENT_CREATING,
+  SyncPayError,
 } from "@/lib/payments";
 
 export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -16,11 +16,11 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
   let claimed = false;
   try {
     const user = await requireUser();
-    if (!isStripeConfigured()) {
-      const readiness = getStripeReadiness();
+    if (!isSyncPayConfigured()) {
+      const readiness = getSyncPayReadiness();
       return NextResponse.json({
         error: `Pagamento indisponível: configure ${readiness.missingEnvironmentVariables.join(" e ")} no servidor.`,
-        code: "STRIPE_NOT_CONFIGURED",
+        code: "SYNCPAY_NOT_CONFIGURED",
         missingEnvironmentVariables: readiness.missingEnvironmentVariables,
       }, { status: 503 });
     }
@@ -37,80 +37,70 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
         (payment.userId && payment.userId !== user.id)) {
       return NextResponse.json({ error: "Esta cobrança não pertence à sua conta." }, { status: 404 });
     }
-    if (payment.provider === "STRIPE" && payment.providerId && payment.providerId !== STRIPE_PAYMENT_CREATING) {
+    if (payment.provider === "SYNCPAY" && payment.providerId && !isSyncPayCreationPending(payment.providerId)) {
       return NextResponse.json({ paymentId: payment.id, reused: true });
     }
-    if (payment.providerId === STRIPE_PAYMENT_CREATING && isStripeCreationRetryExpired(payment.updatedAt)) {
+    if (isSyncPayCreationPending(payment.providerId)) {
       return NextResponse.json({
-        error: "A tentativa idempotente passou da janela segura do Stripe. A cobrança precisa ser reconciliada manualmente antes de qualquer nova tentativa.",
+        error: "A criação desta cobrança não foi confirmada. Não tente gerar outro Pix; contate o suporte para reconciliação.",
       }, { status: 409 });
     }
-    if (payment.providerId && payment.providerId !== STRIPE_PAYMENT_CREATING) {
-      return NextResponse.json({
-        error: "Esta cobrança pertence a um provedor anterior e não será recriada automaticamente.",
-      }, { status: 409 });
+    if (payment.providerId) {
+      return NextResponse.json({ error: "Esta cobrança pertence a uma integração anterior e precisa de revisão manual." }, { status: 409 });
     }
 
-    if (!payment.providerId) {
-      const claim = await db.payment.updateMany({
-        where: { id: payment.id, status: "PENDING", providerId: null },
-        data: { provider: "STRIPE", providerId: STRIPE_PAYMENT_CREATING, userId: user.id },
-      });
-      if (!claim.count) {
-        const current = await db.payment.findUnique({ where: { id: payment.id } });
-        if (current?.provider === "STRIPE" && current.providerId &&
-            current.providerId !== STRIPE_PAYMENT_CREATING) {
-          return NextResponse.json({ paymentId: payment.id, reused: true });
-        }
-        if (current?.provider !== "STRIPE" || current.providerId !== STRIPE_PAYMENT_CREATING) {
-          return NextResponse.json({ error: "A cobrança mudou durante a operação. Atualize o painel." }, { status: 409 });
-        }
+    const claim = await db.payment.updateMany({
+      where: { id: payment.id, status: "PENDING", providerId: null },
+      data: { provider: "SYNCPAY", providerId: SYNCPAY_PAYMENT_CREATING, userId: user.id },
+    });
+    if (!claim.count) {
+      const current = await db.payment.findUnique({ where: { id: payment.id } });
+      if (current?.provider === "SYNCPAY" && current.providerId && current.providerId !== SYNCPAY_PAYMENT_CREATING) {
+        return NextResponse.json({ paymentId: payment.id, reused: true });
       }
-      claimed = true;
-    } else {
-      claimed = true;
+      return NextResponse.json({ error: "A cobrança mudou durante a operação. Atualize o painel." }, { status: 409 });
     }
+    claimed = true;
 
-    const intent = await createStripePaymentIntent({
-      paymentId: payment.id,
-      userId: user.id,
+    const charge = await createSyncPayPixCharge({
       amountCents: payment.amountCents,
+      description: `Gamer Lucky - pagamento ${payment.id}`,
+      customerName: user.name,
+      customerEmail: user.email,
     });
     const saved = await db.payment.updateMany({
       where: {
         id: payment.id,
         status: "PENDING",
-        provider: "STRIPE",
-        providerId: STRIPE_PAYMENT_CREATING,
+        provider: "SYNCPAY",
+        providerId: SYNCPAY_PAYMENT_CREATING,
       },
-      data: { providerId: intent.providerId, userId: user.id },
+      data: { providerId: charge.providerId, pixCode: charge.pixCode },
     });
     if (!saved.count) {
-      console.error("Stripe PaymentIntent could not be attached to its local reservation.", {
+      console.error("SyncPay Pix charge could not be attached to its local reservation.", {
         operation: "persist_created_payment",
       });
-      return NextResponse.json({ error: "A cobrança foi criada; atualize o checkout para continuar." }, { status: 409 });
+      return NextResponse.json({ error: "A cobrança foi criada, mas a reserva não foi confirmada. Contate o suporte antes de tentar novamente." }, { status: 409 });
     }
     return NextResponse.json({ paymentId: payment.id });
   } catch (error) {
-    if (error instanceof StripePaymentError && error.statusCode !== null &&
+    if (error instanceof SyncPayError && error.statusCode !== null &&
         error.statusCode >= 400 && error.statusCode < 500 && claimed) {
       await db.payment.updateMany({
         where: {
           id,
           status: "PENDING",
-          provider: "STRIPE",
-          providerId: STRIPE_PAYMENT_CREATING,
+          provider: "SYNCPAY",
+          providerId: SYNCPAY_PAYMENT_CREATING,
         },
         data: { providerId: null },
       });
-      return NextResponse.json({
-        error: "O Stripe recusou a solicitação. Confira a ativação dos meios de pagamento na conta.",
-      }, { status: 502 });
+      return NextResponse.json({ error: "A SyncPay recusou a criação da cobrança Pix. Confira as credenciais e a aprovação da conta." }, { status: 502 });
     }
-    if (error instanceof StripePaymentError) {
+    if (error instanceof SyncPayError) {
       return NextResponse.json({
-        error: "Não foi possível confirmar a cobrança. Seus números continuam reservados; tente novamente neste mesmo checkout.",
+        error: "Não foi possível confirmar se a SyncPay recebeu a solicitação. Seus números continuam reservados; não tente gerar outro Pix e contate o suporte.",
       }, { status: 502 });
     }
     return errorResponse(error);

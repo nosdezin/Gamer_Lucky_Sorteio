@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { errorResponse } from "@/lib/http";
-import { getStripePaymentIntent, refundStripePaymentIntent, stripePaymentMatches, StripePaymentError } from "@/lib/payments";
+import { requestSyncPayRefund, SyncPayError } from "@/lib/payments";
 
 export async function POST(request: NextRequest) {
   try {
@@ -20,8 +20,8 @@ export async function POST(request: NextRequest) {
         [...payment.entries, ...(payment.entry ? [payment.entry] : [])].some((entry) => entry.userId !== user.id)) {
       return NextResponse.json({ error: "Pagamento não encontrado." }, { status: 404 });
     }
-    if (payment.status !== "PAID" || payment.provider !== "STRIPE" || !payment.providerId) {
-      return NextResponse.json({ error: "Somente cobranças Stripe pagas podem ser reembolsadas." }, { status: 409 });
+    if (payment.status !== "PAID" || payment.provider !== "SYNCPAY" || !payment.providerId) {
+      return NextResponse.json({ error: "Somente cobranças Pix SyncPay pagas podem ser reembolsadas." }, { status: 409 });
     }
     const entries = [...payment.entries, ...(payment.entry ? [payment.entry] : [])];
     const raffleIds = [...new Set(entries.map((entry) => entry.raffleId))];
@@ -32,10 +32,6 @@ export async function POST(request: NextRequest) {
     const raffle = await db.raffle.findUnique({ where: { id: raffleId }, select: { status: true } });
     if (!raffle || raffle.status !== "OPEN") {
       return NextResponse.json({ error: "O reembolso só pode ser solicitado enquanto o sorteio estiver em andamento." }, { status: 409 });
-    }
-    const intent = await getStripePaymentIntent(payment.providerId);
-    if (!stripePaymentMatches(intent, payment) || intent.status !== "succeeded" || intent.amountReceived !== payment.amountCents) {
-      return NextResponse.json({ error: "A Stripe não confirma esta cobrança como integralmente paga." }, { status: 409 });
     }
     await db.$transaction(async (transaction) => {
       const currentRaffle = await transaction.raffle.findUnique({ where: { id: raffleId }, select: { status: true } });
@@ -48,7 +44,13 @@ export async function POST(request: NextRequest) {
         entry.raffleId !== raffleId || entry.status !== "PAID" || entry.userId !== user.id,
       )) throw new Error("PAYMENT_BATCH_CHANGED");
       const claimed = await transaction.payment.updateMany({
-        where: { id: payment.id, status: "PAID", provider: "STRIPE", providerId: intent.id },
+        where: {
+          id: payment.id,
+          status: "PAID",
+          provider: "SYNCPAY",
+          providerId: payment.providerId,
+          providerRefundId: null,
+        },
         data: { status: "REFUND_PENDING" },
       });
       if (claimed.count !== 1) throw new Error("PAYMENT_BATCH_CHANGED");
@@ -56,50 +58,38 @@ export async function POST(request: NextRequest) {
 
     let refund;
     try {
-      refund = await refundStripePaymentIntent(intent.id, payment.id);
+      refund = await requestSyncPayRefund(payment.providerId);
     } catch (error) {
-      if (error instanceof StripePaymentError && error.statusCode !== null &&
-          error.statusCode >= 400 && error.statusCode < 500) {
+      if (error instanceof SyncPayError && error.statusCode !== null &&
+          error.statusCode >= 400 && error.statusCode < 500 &&
+          error.code !== "refund_request_in_progress" && error.code !== "transaction_already_refunded") {
         await db.payment.updateMany({
-          where: { id: payment.id, status: "REFUND_PENDING" },
+          where: { id: payment.id, status: "REFUND_PENDING", providerRefundId: null },
           data: { status: "PAID" },
         });
-        return NextResponse.json({ error: "A Stripe recusou o reembolso. Os números continuam pagos e reservados." }, { status: 502 });
+        return NextResponse.json({ error: "A SyncPay recusou a solicitação de reembolso. Seus números continuam pagos e reservados." }, { status: 502 });
       }
+      console.error("SyncPay refund request could not be confirmed.", { operation: "request_refund" });
       return NextResponse.json({
-        error: "O resultado do reembolso ainda está sendo confirmado pela Stripe. Não faça outra solicitação; seus números permanecem protegidos até a confirmação.",
+        error: "A solicitação pode estar em análise pela SyncPay. Não solicite novamente; seus números permanecem protegidos até a reconciliação.",
         status: "REFUND_PENDING",
       }, { status: 202 });
     }
 
-    if (refund.status === "succeeded") {
-      await db.$transaction(async (transaction) => {
-        const currentRaffle = await transaction.raffle.findUnique({ where: { id: raffleId }, select: { status: true } });
-        if (!currentRaffle || currentRaffle.status !== "OPEN") throw new Error("RAFFLE_CLOSED_AFTER_REFUND");
-        const changed = await transaction.payment.updateMany({
-          where: { id: payment.id, status: "REFUND_PENDING", providerId: intent.id },
-          data: { status: "REFUNDED" },
-        });
-        if (changed.count) {
-          await transaction.entry.deleteMany({ where: { paymentId: payment.id, raffleId, status: "PAID" } });
-        }
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-      return NextResponse.json({ status: "REFUNDED" });
-    }
-    if (refund.status === "failed") {
-      await db.payment.updateMany({
-        where: { id: payment.id, status: "REFUND_PENDING" },
-        data: { status: "PAID" },
-      });
-      return NextResponse.json({ error: "A Stripe não concluiu o reembolso. Seus números continuam pagos e reservados." }, { status: 502 });
-    }
-    return NextResponse.json({ status: "REFUND_PENDING", message: "A Stripe ainda está processando o reembolso; os números permanecem protegidos." }, { status: 202 });
+    await db.payment.updateMany({
+      where: { id: payment.id, status: "REFUND_PENDING", providerId: payment.providerId },
+      data: { providerRefundId: refund.code },
+    });
+    return NextResponse.json({
+      status: "REFUND_PENDING",
+      message: "Solicitação enviada à SyncPay. O reembolso depende de aprovação.",
+    }, { status: 202 });
   } catch (error) {
     if (error instanceof Error && error.message === "RAFFLE_CLOSED") {
       return NextResponse.json({ error: "O sorteio foi finalizado antes da solicitação de reembolso." }, { status: 409 });
     }
     if (error instanceof Error && error.message === "PAYMENT_BATCH_CHANGED") {
-      return NextResponse.json({ error: "O lote de números mudou. Atualize o painel e tente novamente." }, { status: 409 });
+      return NextResponse.json({ error: "O lote de números mudou ou já possui uma solicitação de reembolso. Atualize o painel." }, { status: 409 });
     }
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") {
       return NextResponse.json({ error: "O sorteio ou pagamento mudou ao mesmo tempo. Atualize o painel." }, { status: 409 });

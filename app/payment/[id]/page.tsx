@@ -4,8 +4,8 @@ import { getCurrentUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { RetryPaymentButton } from "@/components/retry-payment-button";
 import { PaymentStatusWatcher } from "@/components/payment-status-watcher";
-import { StripePaymentForm } from "@/components/stripe-payment-form";
-import { isStripeCreationPending } from "@/lib/payments";
+import { SyncPayPixPayment } from "@/components/syncpay-pix-payment";
+import { isSyncPayCreationPending } from "@/lib/payments";
 
 export const dynamic = "force-dynamic";
 
@@ -25,7 +25,7 @@ export default async function PaymentPage({ params }: { params: Promise<{ id: st
       (!entries.length && payment.userId !== user.id)) notFound();
   if (!entries.length) {
     if (payment.status !== "FAILED" || payment.userId !== user.id) notFound();
-    return <main className="payment-page wrap"><Link href="/dashboard" className="back-link">← Minha cartela</Link><section className="payment-card"><p className="eyebrow">CHECKOUT STRIPE</p><h1>Solicitação cancelada</h1><div className="notice-box"><p>Esta solicitação foi cancelada e os números foram liberados.</p></div><Link className="button button-outline button-wide" href="/dashboard">Voltar ao painel</Link></section></main>;
+    return <main className="payment-page wrap"><Link href="/dashboard" className="back-link">← Minha cartela</Link><section className="payment-card"><p className="eyebrow">CHECKOUT PIX</p><h1>Solicitação cancelada</h1><div className="notice-box"><p>Esta solicitação foi cancelada e os números foram liberados.</p></div><Link className="button button-outline button-wide" href="/dashboard">Voltar ao painel</Link></section></main>;
   }
   const paymentGroups = Array.from(entries.reduce((groups, entry) => {
     const group = groups.get(entry.raffleId) ?? { title: entry.raffle.title, numbers: [] as number[] };
@@ -33,24 +33,27 @@ export default async function PaymentPage({ params }: { params: Promise<{ id: st
     groups.set(entry.raffleId, group);
     return groups;
   }, new Map<string, { title: string; numbers: number[] }>()).values());
-  const stripeIntentReady = payment.provider === "STRIPE" && Boolean(payment.providerId) &&
-    !isStripeCreationPending(payment.providerId);
-  const legacyExternalPayment = Boolean(payment.providerId) && payment.provider !== "STRIPE";
+  const syncPayCreationPending = payment.provider === "SYNCPAY" && isSyncPayCreationPending(payment.providerId);
+  const legacyExternalPayment = Boolean(payment.providerId) && payment.provider !== "SYNCPAY";
 
   return <main className="payment-page wrap">
     <Link href="/dashboard" className="back-link">← Minha cartela</Link>
     <section className="payment-card">
-      <p className="eyebrow">CHECKOUT STRIPE</p>
+      <p className="eyebrow">CHECKOUT PIX</p>
       <h1>{payment.status === "FAILED" ? "Solicitação não concluída" : "Finalize sua participação"}</h1>
       <div className="payment-items">{paymentGroups.map((group) => <p className="auth-muted" key={group.title}>{group.title} · {group.numbers.map((number) => `#${String(number).padStart(2, "0")}`).join(", ")}</p>)}</div>
-      {payment.status === "PENDING" && stripeIntentReady ? <>
+      {payment.status === "PENDING" && payment.provider === "SYNCPAY" && payment.providerId &&
+        !isSyncPayCreationPending(payment.providerId) && payment.pixCode ? <>
         <p className="payment-amount">{(payment.amountCents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</p>
-        <p className="auth-muted">Escolha cartão ou Pix no formulário seguro da Stripe. Os dados do cartão são enviados diretamente à Stripe.</p>
-        <StripePaymentForm paymentId={payment.id} />
+        <SyncPayPixPayment pixCode={payment.pixCode} />
         <PaymentStatusWatcher paymentId={payment.id} />
       </> : payment.status === "PENDING" && legacyExternalPayment ? <div className="notice-box">
         <strong>Pagamento legado em reconciliação</strong>
-        <p>Esta cobrança foi iniciada por uma integração anterior à Stripe. Seus números permanecem reservados; não crie outra cobrança. Verifique a cobrança antiga antes da migração.</p>
+        <p>Esta cobrança foi iniciada por uma integração anterior. Seus números permanecem reservados; não crie outra cobrança. Contate o suporte para reconciliar o pagamento.</p>
+      </div> : payment.status === "PENDING" && syncPayCreationPending ? <div className="notice-box">
+        <strong>Confirmando a criação do Pix</strong>
+        <p>Não tente gerar outra cobrança. A confirmação da SyncPay está sendo reconciliada.</p>
+        <PaymentStatusWatcher paymentId={payment.id} />
       </div> : payment.status === "PENDING" ? <div className="notice-box">
         <strong>O formulário ainda não foi iniciado</strong>
         <p>Seus números continuam reservados. Tente abrir o checkout novamente.</p>

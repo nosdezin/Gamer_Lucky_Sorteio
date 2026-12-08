@@ -3,7 +3,6 @@ import { Prisma } from "@prisma/client";
 import { requireAdmin } from "@/lib/auth";
 import { errorResponse } from "@/lib/http";
 import { db } from "@/lib/db";
-import { cancelStripePaymentIntent, getStripePaymentIntent, isStripeCreationPending, stripePaymentMatches } from "@/lib/payments";
 
 type PendingPayment = {
   id: string;
@@ -35,30 +34,19 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
       .flatMap((entry) => [entry.paymentBatch, entry.payment])
       .filter((payment): payment is NonNullable<typeof payment> => Boolean(payment))
       .map((payment) => [payment.id, payment])).values()] as PendingPayment[];
-    const canceledIntents: Array<{ payment: PendingPayment; providerId: string }> = [];
-    for (const payment of payments) {
-      if (payment.status !== "PENDING" || !payment.providerId) continue;
-      if (payment.provider !== "STRIPE" || isStripeCreationPending(payment.providerId)) {
-        return NextResponse.json({ error: "Uma cobrança antiga ou em reconciliação impede o cancelamento seguro." }, { status: 409 });
-      }
-      let intent = await getStripePaymentIntent(payment.providerId);
-      if (!stripePaymentMatches(intent, payment) || intent.status === "succeeded") {
-        return NextResponse.json({ error: "Uma cobrança pode já ter sido paga. Aguarde a reconciliação antes de cancelar." }, { status: 409 });
-      }
-      if (intent.status !== "canceled") intent = await cancelStripePaymentIntent(intent.id);
-      if (intent.status !== "canceled" || !stripePaymentMatches(intent, payment)) {
-        return NextResponse.json({ error: "A Stripe não confirmou o cancelamento de todas as cobranças; o sorteio continua aberto." }, { status: 409 });
-      }
-      canceledIntents.push({ payment, providerId: intent.id });
+    if (payments.some((payment) => payment.status === "PENDING" && payment.providerId)) {
+      return NextResponse.json({
+        error: "Uma cobrança Pix ainda está ativa e não pode ser cancelada pela aplicação; o sorteio continua aberto.",
+      }, { status: 409 });
     }
     await db.$transaction(async (transaction) => {
       const current = await transaction.raffle.findUnique({ where: { id }, include: { entries: { select: { status: true } } } });
       if (!current || current.status !== "OPEN" || current.entries.some((entry) => entry.status === "PAID")) {
         throw new Error("RAFFLE_CHANGED");
       }
-      for (const { payment, providerId } of canceledIntents) {
+      for (const payment of payments) {
         await transaction.payment.updateMany({
-          where: { id: payment.id, status: "PENDING", provider: "STRIPE", providerId },
+          where: { id: payment.id, status: "PENDING", providerId: null },
           data: { status: "FAILED", entryId: null },
         });
       }

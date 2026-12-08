@@ -7,6 +7,7 @@ describe("Payment provider schema migration", () => {
   const sqliteSchema = read("prisma/schema.prisma");
   const postgresSchema = read("prisma/schema.supabase.prisma");
   const migration = read("prisma/migrations/20261202220000_stripe_payments/migration.sql");
+  const syncpayMigration = read("prisma/migrations/20261208170000_syncpay_pix/migration.sql");
   const platformsMigration = read("prisma/migrations/20261202233000_raffle_platform_tags/migration.sql");
   const sqlitePlatformsMigration = read("prisma/sqlite-migrations/20261202233000_raffle_platform_tags.sql");
   const lifecycleMigration = read("prisma/migrations/20261203000000_raffle_deadlines_refunds/migration.sql");
@@ -35,7 +36,18 @@ describe("Payment provider schema migration", () => {
     for (const schema of [sqliteSchema, postgresSchema]) {
       const paymentModel = schema.match(/model Payment \{([\s\S]*?)\n\}/)?.[1] ?? "";
       expect(paymentModel).not.toMatch(/pixPayload|qrCodeDataUrl/);
+      expect(paymentModel).toMatch(/^\s*pixCode\s+String\?/m);
+      expect(paymentModel).toMatch(/^\s*providerRefundId\s+String\?/m);
     }
+  });
+
+  it("adds SyncPay fields and retires only pending Stripe test payments", () => {
+    expect(syncpayMigration).toMatch(/ADD VALUE 'DISPUTED'/);
+    expect(syncpayMigration).toMatch(/ADD COLUMN "pixCode" TEXT/);
+    expect(syncpayMigration).toMatch(/ADD COLUMN "providerRefundId" TEXT/);
+    expect(syncpayMigration).toMatch(/SET "status" = 'FAILED',\s+"provider" = 'LEGACY',\s+"providerId" = NULL\s+WHERE "provider" = 'STRIPE' AND "status" = 'PENDING'/);
+    expect(syncpayMigration).toMatch(/SET "provider" = 'LEGACY'\s+WHERE "provider" = 'STRIPE'/);
+    expect(syncpayMigration).not.toMatch(/DROP COLUMN|DELETE FROM "Payment"/i);
   });
 
   it.each([

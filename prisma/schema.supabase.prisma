@@ -30,6 +30,7 @@ enum PaymentStatus {
   FAILED
   REFUND_PENDING
   REFUNDED
+  DISPUTED
 }
 
 model User {
@@ -108,6 +109,8 @@ model Payment {
   amountCents   Int
   status        PaymentStatus @default(PENDING)
   providerId    String?
+  pixCode       String?
+  providerRefundId String?
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
   expiredAt     DateTime?
