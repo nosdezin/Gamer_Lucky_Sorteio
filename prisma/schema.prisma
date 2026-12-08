@@ -3,8 +3,9 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
+  provider  = "postgresql"
   url      = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 enum UserRole {
@@ -71,9 +72,8 @@ model Raffle {
 
 model ImageAsset {
   id          String   @id @default(cuid())
-  storagePath String   @default("")
+  storagePath String
   mimeType    String
-  data        Bytes?
   createdAt   DateTime @default(now())
   avatarOwner User?    @relation("UserAvatar")
   raffleOwner Raffle?  @relation("RaffleImage")

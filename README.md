@@ -5,10 +5,10 @@ Aplicação Next.js de sorteios de jogos em múltiplas plataformas, com Prisma, 
 ## Desenvolvimento
 
 1. Instale Node.js 20+ e execute `npm install`.
-2. Copie `.env.example` para `.env` e configure um `AUTH_SECRET` aleatório com pelo menos 32 caracteres.
-3. Com SQLite: `DATABASE_URL="file:./dev.db" npm run db:push`.
+2. Copie `.env.example` para `.env` e configure `DATABASE_URL`, `DIRECT_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` e um `AUTH_SECRET` aleatório com pelo menos 32 caracteres. Use as URLs do seu projeto Supabase; não compartilhe nem comite o `.env`.
+3. Em um banco novo ou com migrations pendentes já verificadas, execute `npm run db:supabase:migrate`. Em banco existente, confira o histórico e siga as instruções de configuração Supabase abaixo antes de migrar.
 4. Configure opcionalmente `ADMIN_EMAIL` e `ADMIN_PASSWORD`, depois execute `npm run db:seed`.
-5. Execute `npm run dev`.
+5. Execute `npm run dev`; o Prisma Client e a aplicação usarão PostgreSQL/Supabase.
 
 O cadastro público cria somente usuários. Administradores são criados/promovidos pelo seed, no servidor. Senhas de 12–128 caracteres usam scrypt. Após cadastrar, o usuário recebe um aviso de onboarding e deve preencher o Instagram ou a conta do X antes de participar de sorteios.
 
@@ -43,7 +43,7 @@ Após persistir um novo sorteio, o servidor agenda o anúncio fora da resposta d
 
 ## Persistência e uploads
 
-SQLite é o banco de desenvolvimento e mantém as imagens em `ImageAsset.data`, para que uploads locais continuem disponíveis após reiniciar. Com PostgreSQL/Supabase, os arquivos ficam no Supabase Storage; o Postgres guarda somente o caminho (`storagePath`) e o tipo MIME em `ImageAsset`. A aplicação usa a API REST do Storage apenas no servidor e não exige o SDK do Supabase.
+O PostgreSQL do Supabase é o banco usado em desenvolvimento e produção. As imagens ficam no Supabase Storage; o Postgres guarda somente o caminho (`storagePath`) e o tipo MIME em `ImageAsset`. A aplicação usa a API REST do Storage apenas no servidor e não exige o SDK do Supabase.
 
 PNG, JPG e WebP são validados pelo conteúdo real, pelo MIME e pelo tamanho. Avatares têm limite de 2 MB; imagens de sorteio têm limite de 5 MB. Nomes de objetos são gerados pelo servidor; o nome enviado pelo usuário não é usado. Avatares ficam em bucket privado e as imagens de sorteio em bucket público para poderem ser exibidas sem autenticação.
 
