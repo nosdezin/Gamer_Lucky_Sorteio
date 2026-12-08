@@ -16,7 +16,6 @@ export function AuthForm({ mode, adminOnly = false }: { mode: "login" | "registe
     setBusy(true);
     const values = Object.fromEntries(new FormData(event.currentTarget).entries());
     try {
-      throw new Error("Não Conectado no Banco de Dados!");
       const response = await fetch(`/api/auth/${mode}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
